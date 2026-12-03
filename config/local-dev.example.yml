@@ -1,0 +1,57 @@
+# First real test (PROMPT section 24): LOCAL development CRM database as source, a NEW local
+# database dedicated to anonymization tests as destination. No production connection.
+# Copy to config/local-dev.yml, then follow docs/premier-test-base-locale.md step by step.
+version: 1
+project: union-diag-local
+
+source:
+  type: mysql
+  host: host.docker.internal         # MySQL running on the Windows host / Docker Desktop
+  port: 3306
+  database: ${LOCAL_SOURCE_DB}       # name of the dev CRM database (to be provided)
+  username: anon_reader              # dedicated read-only account (SELECT, SHOW VIEW)
+  password_file: /run/secrets/source_db_password
+
+destination:
+  type: mysql
+  host: host.docker.internal
+  port: 3306
+  database: ${LOCAL_DEST_DB:-crm_anonymized_test}   # NEW empty database, never the dev one
+  username: anon_writer              # privileges limited to the destination database
+  password_file: /run/secrets/destination_db_password
+
+workspace:
+  host: workspace-db
+  username: anonymizer
+  password_env: null
+  password_file: /run/secrets/workspace_db_password
+
+anonymization:
+  strict_mode: true
+  locale: fr_FR
+  strategy_file: ../strategies/union-diag.yml       # produced by generate-strategy + review
+  geographic:
+    enabled: true
+    on_failure: abort
+    on_missing_coordinates: geocode
+
+validation:
+  verify_source_unchanged: true      # the local dev database is not written during the test
+  sensitive_scan:
+    enabled: true
+    blocking: true
+
+safety:
+  allowed_destinations:
+    - host: host.docker.internal
+      port: 3306
+      database: ${LOCAL_DEST_DB:-crm_anonymized_test}
+      server_uuid: ${LOCAL_SERVER_UUID:-}
+  require_readonly_source: true
+
+sync:
+  schedule_enabled: false            # planification interdite pour ce test
+
+logging:
+  level: INFO
+  format: text

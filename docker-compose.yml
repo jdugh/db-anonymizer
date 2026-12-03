@@ -15,8 +15,15 @@ x-anonymizer: &anonymizer
   security_opt:
     - no-new-privileges:true
   cap_drop: [ALL]
+  env_file:
+    # non-secret values referenced as ${VAR} in the configuration (see .env.example)
+    - path: .env
+      required: false
   environment:
     DBA_CONFIG: /app/config/${DBA_CONFIG_FILE:-config.yml}
+  extra_hosts:
+    # lets a container reach a MySQL server installed on the host (Linux; built in on Docker Desktop)
+    - "host.docker.internal:host-gateway"
   volumes:
     - ./config:/app/config:ro
     - ./strategies:/app/strategies:ro

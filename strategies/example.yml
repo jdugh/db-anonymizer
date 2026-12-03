@@ -1,0 +1,44 @@
+# Example strategy file: one explicit decision per table and per column.
+# Generate a draft for your schema with `generate-strategy`, then review every entry.
+version: 1
+schema_fingerprint: null   # set by generate-strategy; a schema change then blocks the run
+locale: fr_FR
+
+groups:                    # consistency groups: same input -> same output, in every table
+  email: {kind: email, normalize: [trim, lower], domain: example.invalid}
+  phone: {kind: digits, normalize: [digits], keep_prefix: 2}
+  last_name: {kind: faker, provider: last_name, normalize: [trim, lower, strip_accents]}
+
+tables:
+  sessions: truncate       # structure kept, rows never copied
+  password_resets: truncate
+  audit_logs: exclude      # table not copied at all
+  countries: keep          # reference data, copied as is
+
+  users:
+    action: anonymize
+    columns:
+      id: keep
+      email: {strategy: deterministic, group: email}
+      first_name: {strategy: faker, provider: first_name}
+      last_name: {strategy: deterministic, group: last_name}
+      phone: {strategy: deterministic, group: phone}
+      birth_date: {strategy: faker, provider: date_of_birth, args: {minimum_age: 18, maximum_age: 90}}
+      password: {strategy: fixed, value: "!anonymized-disabled"}
+      remember_token: "null"
+      notes: empty
+      preferences:
+        strategy: json
+        fields:
+          contact.email: {strategy: deterministic, group: email}
+          theme: keep
+        others: redact
+      created_at: keep
+
+address_sets: {}
+#  customer_address:
+#    table: customers
+#    fields: {housenumber: number, street: street, postcode: zip, city: city,
+#             insee: insee_code, lat: lat, lon: lng}
+#    full_address_template: "{housenumber}{rep} {street}, {postcode} {city}"
+#    complement: "null"

@@ -23,7 +23,9 @@ FROM ${PYTHON_IMAGE} AS runtime
 LABEL org.opencontainers.image.title="db-anonymizer" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.description="MySQL copy with anonymization (Pynonymizer + BAN geomasking)"
+# Security updates of the base image are applied at build time (Trivy gate in CI).
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends libncurses6 age ca-certificates tini \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=mysqlbin /usr/bin/mysql /usr/bin/mysqldump /usr/local/bin/

@@ -1,0 +1,106 @@
+# Example configuration (copy to config/config.yml and adapt). Every key is validated strictly:
+# an unknown or misspelled key is an error. ${VAR} / ${VAR:-default} are expanded from the
+# environment (never use them for passwords: use password_file / password_env).
+version: 1
+project: my-app                      # [a-z0-9-_], used for backups/exports folders
+
+source:
+  type: mysql
+  host: ${SOURCE_DB_HOST}
+  port: 3306
+  database: ${SOURCE_DB_NAME}
+  username: ${SOURCE_DB_USER}        # read-only account: SELECT, SHOW VIEW
+  password_file: /run/secrets/source_db_password
+  tls:
+    enabled: true                    # mandatory for remote hosts in strict mode
+    verify: true
+    ca_file: /app/config/ca.pem      # optional, provider CA bundle
+# Alternative source: an existing dump placed under datasets/dumps/
+# source:
+#   type: dump
+#   path: /data/datasets/dumps/app.sql.gz
+
+destination:
+  type: mysql
+  host: ${DEST_DB_HOST}
+  port: 3306
+  database: ${DEST_DB_NAME}
+  username: ${DEST_DB_USER}          # writer limited to the destination database
+  password_file: /run/secrets/destination_db_password
+  tls:
+    enabled: true
+    verify: true
+
+workspace:
+  host: workspace-db
+  username: anonymizer
+  password_env: null
+  password_file: /run/secrets/workspace_db_password
+  cleanup: true
+
+anonymization:
+  strict_mode: true                  # any uncategorized table/column blocks the run
+  locale: fr_FR
+  strategy_file: ../strategies/example.yml
+  mapping:
+    scope: run                       # "persistent" = stable pseudonyms across runs (see docs)
+  plugins: []                        # e.g. [db_anonymizer_plugins.my_app]
+  geographic:
+    enabled: false
+    min_distance_m: 500
+    max_distance_m: 5000
+    same_department: true
+    same_city: false
+    same_postcode: false
+    min_candidates: 20
+    exclude_same_street: true
+    on_failure: abort                # abort | expand_radius | city_centroid | nullify
+    on_missing_coordinates: geocode  # geocode (local BAN only) | abort | nullify
+
+objects:
+  views: import
+  triggers: skip                     # source triggers are never copied (side effects)
+
+validation:
+  check_original_values: true
+  verify_source_unchanged: false     # CHECKSUM TABLE before/after (only for frozen sources)
+  sensitive_scan:
+    enabled: true
+    blocking: true
+    sample_rows: 1000
+    allowed_email_domains: [example.invalid]
+
+safety:
+  allowed_destinations:
+    - host: ${DEST_DB_HOST}
+      port: 3306
+      database: ${DEST_DB_NAME}
+      server_uuid: ${DEST_DB_SERVER_UUID:-}   # read it with `check --destination`
+  forbidden_server_uuids: []         # e.g. the production server: never a destination
+  require_readonly_source: true
+
+backup:
+  enabled: true
+  retention_count: 5
+  encryption: none                   # "age" + age_recipients_file to encrypt at rest
+  # age_recipients_file: /app/config/age-recipients.txt
+
+export:
+  keep_count: 3
+
+sync:
+  publish_mode: direct
+  preserve_destination_tables: []    # destination-specific tables never overwritten
+  auto_restore_on_failure: true
+  schedule_enabled: false            # must be true for `sync --scheduled`
+  step_timeout_s: 7200
+
+hooks:
+  pre_anonymize: []
+  post_anonymize: []
+  pre_export: []
+  post_publish: []
+
+logging:
+  level: INFO
+  format: json
