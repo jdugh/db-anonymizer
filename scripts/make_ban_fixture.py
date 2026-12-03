@@ -96,7 +96,7 @@ def _offset(lon: float, lat: float, dx_m: float, dy_m: float) -> tuple[float, fl
     return lon + dlon, lat + dlat
 
 
-def _row(  # noqa: PLR0917
+def _row(
     rng: random.Random,
     insee: str,
     commune: str,
@@ -137,7 +137,7 @@ def _row(  # noqa: PLR0917
     ]
 
 
-def _commune_rows(  # noqa: PLR0917
+def _commune_rows(
     rng: random.Random,
     insee: str,
     commune: str,

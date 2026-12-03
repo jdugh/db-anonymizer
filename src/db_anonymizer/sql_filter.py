@@ -100,7 +100,7 @@ class SqlStreamFilter:
 
 
 _QUOTED = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
-_ANSI = re.compile(r"\[[0-9;]*m")
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _MYSQL_ERR = re.compile(r"ERROR\s+(\d{4,5})(?:\s+\((\w+)\))?")
 
 
