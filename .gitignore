@@ -51,3 +51,6 @@ age-identity*.txt
 .claude-flow/*
 !.claude-flow/config.yaml
 .claude/settings.json.bak-*
+
+# Agent worktrees
+.claude/worktrees/

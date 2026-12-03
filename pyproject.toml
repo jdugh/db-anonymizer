@@ -50,6 +50,10 @@ ignore = [
     "PLR0913", # many arguments: acceptable for orchestration entry points
     "PLR2004", # magic values in comparisons
     "S608",    # SQL built with identifiers that are always quoted via quote_ident
+    "S101",    # asserts are only used for type narrowing, never for safety checks
+    "PLC0415", # deliberate lazy imports (CLI start-up time, optional subsystems)
+    "PLR0911", "PLR0912", "PLR0915", "PLR0917", # orchestration code is linear by nature
+    "SIM114",  # keep separate isinstance branches readable
 ]
 
 [tool.ruff.lint.per-file-ignores]
