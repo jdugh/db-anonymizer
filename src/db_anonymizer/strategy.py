@@ -128,6 +128,21 @@ class CustomStrategy(_Strict):
     args: dict[str, Any] = Field(default_factory=dict)
 
 
+_SHORTHANDS = {"keep", "null", "empty", "todo"}
+
+
+def _expand_column(value: Any) -> Any:
+    if value is None:
+        raise ValueError("empty/YAML-null column rule: write the strategy explicitly, e.g. "
+                         "'null' (quoted), keep, empty or todo")
+    if isinstance(value, str):
+        if value in _SHORTHANDS:
+            return {"strategy": value}
+        raise ValueError(f"unknown column shorthand {value!r} (use keep/null/empty/todo or a "
+                         "mapping with 'strategy')")
+    return value
+
+
 JsonLeafStrategy = Annotated[
     NullStrategy | EmptyStrategy | FixedStrategy | FakerStrategy | DeterministicStrategy
     | KeepStrategy,
@@ -137,6 +152,15 @@ JsonLeafStrategy = Annotated[
 
 class JsonStrategy(_Strict):
     strategy: Literal["json"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _expand_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict) and isinstance(data.get("fields"), dict):
+            data = dict(data)
+            data["fields"] = {k: _expand_column(v) for k, v in data["fields"].items()}
+        return data
+
     # dotted paths ("contact.email", "phones.*") -> leaf strategy
     fields: dict[str, JsonLeafStrategy] = Field(default_factory=dict)
     # what happens to string leaves that are not listed in `fields`
@@ -149,18 +173,6 @@ ColumnStrategy = Annotated[
     | DeterministicStrategy | CustomStrategy | JsonStrategy,
     Field(discriminator="strategy"),
 ]
-
-_SHORTHANDS = {"keep", "null", "empty", "todo"}
-
-
-def _expand_column(value: Any) -> Any:
-    if isinstance(value, str):
-        if value in _SHORTHANDS:
-            return {"strategy": value}
-        raise ValueError(f"unknown column shorthand {value!r} (use keep/null/empty/todo or a "
-                         "mapping with 'strategy')")
-    return value
-
 
 # --------------------------------------------------------------------------------------
 # Tables
@@ -204,6 +216,7 @@ class GeoParams(_Strict):
     same_city: bool | None = None
     same_postcode: bool | None = None
     min_candidates: int | None = None
+    exclude_same_street: bool | None = None
     on_failure: Literal["abort", "expand_radius", "city_centroid", "nullify"] | None = None
     on_missing_coordinates: Literal["geocode", "abort", "nullify"] | None = None
 

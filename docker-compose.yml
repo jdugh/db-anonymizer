@@ -1,0 +1,101 @@
+# DB Anonymizer - base stack (anonymizer + isolated workspace MySQL).
+#   docker compose build
+#   docker compose run --rm anonymizer check
+# Secrets are files in ./secrets/ (see secrets/README.md), never environment values in Git.
+
+name: db-anonymizer
+
+x-anonymizer: &anonymizer
+  image: db-anonymizer:${DBA_VERSION:-0.1.0}
+  build:
+    context: .
+    target: runtime
+  user: "10001:10001"
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+  environment:
+    DBA_CONFIG: /app/config/${DBA_CONFIG_FILE:-config.yml}
+  volumes:
+    - ./config:/app/config:ro
+    - ./strategies:/app/strategies:ro
+    - ./workspace:/data/workspace
+    - ./exports:/data/exports
+    - ./backups:/data/backups
+    - ./reports:/data/reports
+    - ./datasets:/data/datasets
+  tmpfs:
+    # run-private files (MySQL option files, dry-run dumps): RAM only, never on disk
+    - /data/workspace/tmp:size=${DBA_TMP_SIZE:-2g},mode=0700,uid=10001,gid=10001
+    - /tmp:size=64m,mode=1777
+  secrets:
+    - workspace_db_password
+    - source_db_password
+    - destination_db_password
+  networks: [workspace, egress]
+  depends_on:
+    workspace-db:
+      condition: service_healthy
+
+services:
+  anonymizer:
+    <<: *anonymizer
+
+  workspace-db:
+    image: ${WORKSPACE_MYSQL_IMAGE:-mysql:8.4.13}
+    command:
+      - --skip-log-bin
+      - --event-scheduler=OFF
+      - --skip-name-resolve
+      - --local-infile=0
+      - --mysqlx=OFF
+      - --tmpdir=/var/lib/mysql-tmp
+      - --max-allowed-packet=1G
+      - --innodb-buffer-pool-size=${WORKSPACE_BUFFER_POOL:-512M}
+      - --innodb-doublewrite=OFF
+    environment:
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/workspace_root_password
+    secrets: [workspace_root_password, workspace_db_password]
+    volumes:
+      - ./docker/workspace-init:/docker-entrypoint-initdb.d:ro
+    tmpfs:
+      # Raw data only ever lives in RAM; it disappears when the container stops.
+      - /var/lib/mysql:size=${WORKSPACE_TMPFS_SIZE:-4g},mode=0750,uid=999,gid=999
+      - /var/lib/mysql-tmp:size=${WORKSPACE_TMPDIR_SIZE:-2g},mode=0750,uid=999,gid=999
+    networks: [workspace]   # internal network only, no published port
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$(cat /run/secrets/workspace_root_password)\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  scheduler:
+    <<: *anonymizer
+    build:
+      context: .
+      target: scheduler
+    image: db-anonymizer-scheduler:${DBA_VERSION:-0.1.0}
+    profiles: ["scheduler"]   # disabled by default: `docker compose --profile scheduler up -d`
+    environment:
+      DBA_CONFIG: /app/config/${DBA_CONFIG_FILE:-config.yml}
+      DBA_SCHEDULE: ${DBA_SCHEDULE:-}
+    restart: unless-stopped
+
+networks:
+  workspace:
+    internal: true
+  egress: {}
+
+secrets:
+  workspace_root_password:
+    file: ./secrets/workspace_root_password.txt
+  workspace_db_password:
+    file: ./secrets/workspace_db_password.txt
+  source_db_password:
+    file: ./secrets/source_db_password.txt
+  destination_db_password:
+    file: ./secrets/destination_db_password.txt

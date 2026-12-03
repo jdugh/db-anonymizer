@@ -1,0 +1,70 @@
+# DEMO configuration (fictitious databases of docker-compose.demo.yml).
+version: 1
+project: demo-crm
+
+source:
+  type: mysql
+  host: demo-source
+  port: 3306
+  database: crm
+  username: anon_reader
+  password_file: /run/secrets/source_db_password
+
+destination:
+  type: mysql
+  host: demo-destination
+  port: 3306
+  database: crm_preprod
+  username: anon_writer
+  password_file: /run/secrets/destination_db_password
+
+workspace:
+  host: workspace-db
+  username: anonymizer
+  password_env: null
+  password_file: /run/secrets/workspace_db_password
+  cleanup: true
+
+anonymization:
+  strict_mode: true
+  locale: fr_FR
+  strategy_file: ../strategies/demo.yml
+  plugins: [db_anonymizer_plugins.demo]
+  geographic:
+    enabled: true
+    min_distance_m: 500
+    max_distance_m: 5000
+    same_department: true
+    min_candidates: 20
+    on_failure: abort
+    on_missing_coordinates: geocode
+
+validation:
+  verify_source_unchanged: true
+  sensitive_scan:
+    enabled: true
+    blocking: true
+    allowed_email_domains: [example.invalid]
+
+safety:
+  allowed_destinations:
+    - host: demo-destination
+      port: 3306
+      database: crm_preprod
+      # Pin of the destination server identity. Read it with `check --destination`.
+      server_uuid: ${DEMO_DEST_SERVER_UUID:-}
+
+backup:
+  enabled: true
+  retention_count: 3
+
+sync:
+  auto_restore_on_failure: true
+  schedule_enabled: false
+
+hooks:
+  post_anonymize: [demo.reset_test_accounts]
+
+logging:
+  level: INFO
+  format: text

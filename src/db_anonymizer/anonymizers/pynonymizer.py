@@ -23,14 +23,16 @@ import yaml
 from db_anonymizer.config import MySQLConnection
 from db_anonymizer.credentials import connection_password, render_option_file, write_private_file
 from db_anonymizer.errors import ExternalToolError
-from db_anonymizer.sql_filter import sanitize_tool_error
+from db_anonymizer.sql_filter import masked_lines, sanitize_tool_error
 from db_anonymizer.strategy import EmptyStrategy, FakerStrategy, FixedStrategy, NullStrategy
 
 log = logging.getLogger(__name__)
 
 PYNONYMIZER_SEED_TABLE = "_pynonymizer_seed_fake_data"
-NON_STRICT_INIT = ("--init-command=SET SESSION sql_mode=REPLACE(REPLACE(@@sql_mode,"
-                   "'STRICT_TRANS_TABLES',''),'STRICT_ALL_TABLES','')")
+# Pynonymizer shlex-splits --mysql-cmd-opts: the value must be quoted as a single token.
+# Non-strict mode lets Faker values longer than VARCHAR(n) be truncated instead of failing.
+NON_STRICT_INIT = ('"--init-command=SET SESSION sql_mode=REPLACE(REPLACE(@@sql_mode,'
+                   "'STRICT_TRANS_TABLES',''),'STRICT_ALL_TABLES','')\"")
 
 
 def sql_literal(value: Any) -> str:
@@ -114,5 +116,7 @@ def run_pynonymizer(plan: PynonymizerPlan, workspace: MySQLConnection, database:
     except subprocess.TimeoutExpired:
         raise ExternalToolError(f"pynonymizer: timeout after {timeout_s}s") from None
     if proc.returncode != 0:
+        for line in masked_lines(proc.stderr):
+            log.debug("pynonymizer: %s", line)
         raise ExternalToolError("pynonymizer failed (exit "
                                 f"{proc.returncode}): {sanitize_tool_error(proc.stderr)}")

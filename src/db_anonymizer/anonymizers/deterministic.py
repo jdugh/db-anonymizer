@@ -90,9 +90,15 @@ class GroupMapper:
         self._originals: set[str] = set()
         self._pending: set[str] = set()
         self.collisions = 0
+        # Injective mapping by default, except Faker groups (names, cities...): their output
+        # space is small and overlaps real values. Forced when a column is UNIQUE.
+        self.unique = definition.kind != "faker"
         self.faker = Faker(locale)
 
     # -- configuration --------------------------------------------------------------------
+    def require_unique(self) -> None:
+        self.unique = True
+
     def add_column_contract(self, max_length: int | None, numeric: bool, where: str) -> None:
         if numeric and self.definition.kind not in {"digits"}:
             raise ConfigError(f"{where}: numeric column requires a group of kind 'digits'")
@@ -129,6 +135,10 @@ class GroupMapper:
         self._pending.clear()
 
     def _assign(self, norm: str) -> str:
+        if not self.unique:
+            value = self._fit(self._generate(norm, self.digest(norm, 0)))
+            self._mapping[norm] = value
+            return value
         for attempt in range(MAX_ATTEMPTS):
             candidate = self._fit(self._generate(norm, self.digest(norm, attempt)))
             key = collision_key(candidate)

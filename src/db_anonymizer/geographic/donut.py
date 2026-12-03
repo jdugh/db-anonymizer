@@ -51,6 +51,9 @@ class DonutParams:
     on_failure: OnFailure = "abort"
     max_expansions: int = 2
     expansion_factor: float = 2.0
+    # Never pick an address whose street name equals the original one (whatever the commune):
+    # keeping the street name while moving the number leaks part of the original address.
+    exclude_same_street: bool = True
 
     def __post_init__(self) -> None:
         if self.min_distance_m < 0:
@@ -136,6 +139,12 @@ class DonutMasker:
                 pass
         raise NoCandidateError("same_department requested but the department is unknown")
 
+    def _same_street(self, cand: BanAddress, original: OriginalAddress) -> bool:
+        if not self._params.exclude_same_street or not original.nom_voie_norm:
+            return False
+        # Same street name anywhere in the ring (even in a neighbouring commune) is excluded.
+        return cand.street_norm == original.nom_voie_norm
+
     def _is_original(self, cand: BanAddress, original: OriginalAddress) -> bool:
         if original.ban_id and cand.ban_id and cand.ban_id == original.ban_id:
             return True
@@ -172,6 +181,7 @@ class DonutMasker:
             and (not params.same_city or row.code_insee == insee)
             and (not params.same_postcode or row.code_postal == postcode)
             and not self._is_original(row, original)
+            and not self._same_street(row, original)
         ]
         dists = distances_m(lon, lat, [r.lon for r in filtered], [r.lat for r in filtered])
         return [

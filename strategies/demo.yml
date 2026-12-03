@@ -1,0 +1,105 @@
+# Anonymization rules of the DEMO CRM (see demo/seed.sql). Every table and column has an
+# explicit decision: strict mode refuses anything uncategorized.
+version: 1
+locale: fr_FR
+
+groups:
+  # One fictitious address per real address, shared by users, introducers and contacts.
+  email: {kind: email, normalize: [trim, lower], domain: example.invalid}
+  last_name: {kind: faker, provider: last_name, normalize: [trim, lower, strip_accents]}
+  phone: {kind: digits, normalize: [digits], keep_prefix: 2}
+  siret: {kind: digits, normalize: [digits]}
+  case_ref: {kind: hex, length: 12}
+
+tables:
+  countries: keep                 # public reference data
+  isochrones: truncate            # derived from real addresses: invalidated
+  sessions: truncate              # production sessions must never be copied
+  audit_log: exclude              # not needed in preprod, contains IP addresses
+
+  users:
+    columns:
+      id: keep
+      email: {strategy: deterministic, group: email}
+      first_name: {strategy: faker, provider: first_name}
+      last_name: {strategy: deterministic, group: last_name}
+      phone: {strategy: deterministic, group: phone}
+      password_hash: {strategy: fixed, value: "!anonymized-disabled"}
+      api_token: "null"
+      last_login_ip: {strategy: faker, provider: ipv4_private}
+      role: keep
+      created_at: keep
+
+  business_introducers:
+    columns:
+      id: keep
+      company_name: {strategy: faker, provider: company}
+      siret: {strategy: deterministic, group: siret}
+      contact_email: {strategy: deterministic, group: email}
+      contact_phone: {strategy: deterministic, group: phone}
+      iban: "null"
+      website: "null"
+      notes: empty
+      created_at: keep
+
+  contacts:
+    columns:
+      id: keep
+      civility: {strategy: faker, provider: random_element, args: {elements: ["M.", "Mme"]}}
+      first_name: {strategy: faker, provider: first_name}
+      last_name: {strategy: deterministic, group: last_name}
+      email: {strategy: deterministic, group: email}
+      phone: {strategy: deterministic, group: phone}
+      birth_date: {strategy: faker, provider: date_of_birth, args: {minimum_age: 20, maximum_age: 90}}
+      introducer_id: keep
+      owner_user_id: keep
+      created_at: keep
+
+  properties:
+    columns:
+      id: keep
+      contact_id: keep
+      surface_m2: keep
+
+  cases:
+    columns:
+      id: keep
+      reference: {strategy: custom, function: demo.case_reference, args: {prefix: ANO}}
+      property_id: keep
+      status: keep
+      comments: empty
+      metadata:
+        strategy: json
+        fields:
+          contact.email: {strategy: deterministic, group: email}
+          contact.phone: {strategy: deterministic, group: phone}
+          source: keep
+          visit.slot: keep
+          tags.*: keep
+        others: redact
+      created_at: keep
+
+  app_settings:
+    columns:
+      name: keep
+      # secrets and outbound integrations neutralized; harmless settings kept
+      value: {strategy: fixed, value: "neutralized", where: "name IN ('smtp_host','smtp_user','smtp_password','sms_api_key','webhook_url')"}
+
+address_sets:
+  property_address:
+    table: properties
+    fields:
+      housenumber: street_number
+      rep: street_repetition
+      street: street_name
+      complement: address_complement
+      full_address: full_address
+      postcode: postcode
+      city: city
+      insee: insee_code
+      lat: latitude
+      lon: longitude
+      geometry: location
+      ban_id: ban_id
+    full_address_template: "{housenumber}{rep} {street}, {postcode} {city}"
+    complement: "null"

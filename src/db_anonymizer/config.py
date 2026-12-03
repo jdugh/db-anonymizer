@@ -153,6 +153,7 @@ class GeographicDefaults(StrictModel):
     same_postcode: bool = False
     min_candidates: int = Field(default=20, ge=1)
     on_failure: Literal["abort", "expand_radius", "city_centroid", "nullify"] = "abort"
+    exclude_same_street: bool = True
     max_expansions: int = Field(default=2, ge=0, le=5)
     expansion_factor: float = Field(default=2.0, gt=1)
     on_missing_coordinates: Literal["geocode", "abort", "nullify"] = "geocode"

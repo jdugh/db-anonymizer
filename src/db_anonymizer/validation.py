@@ -32,7 +32,11 @@ Status = Literal["pass", "warn", "fail"]
 
 # Maximum share of rows allowed to keep their original value, per strategy family.
 # Random Faker values can coincide with real ones (common first names...).
-UNCHANGED_TOLERANCE = {"deterministic": 0.0, "address": 0.0, "faker": 0.10}
+# "categorical": <= CATEGORICAL_MAX distinct source values (civility, gender...): random
+# draws keep many values by chance, so the check is reported but never blocking.
+UNCHANGED_TOLERANCE = {"deterministic": 0.0, "address": 0.0, "faker": 0.10,
+                       "categorical": 1.0}
+CATEGORICAL_MAX = 10
 
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+)")
 _PHONE_FR = re.compile(r"(?<!\d)(?:\+33\s?|0033\s?|0)[1-9](?:[\s.\-]?\d{2}){4}(?!\d)")
@@ -93,9 +97,12 @@ class OriginalSnapshot:
         if not schema.base_tables[table].primary_key:
             return
         pk_len = len(schema.base_tables[table].primary_key)
+        rows = self._rows(db, schema, table, column)
+        if family == "faker" and len({r[-1] for r in rows}) <= CATEGORICAL_MAX:
+            family = "categorical"
         self.digests[(table, column)] = (family, {
             self._digest(tuple(r[:pk_len]), r[-1])
-            for r in self._rows(db, schema, table, column)
+            for r in rows
             if not (isinstance(r[-1], str) and r[-1].strip() == "")
         })
 
@@ -109,6 +116,8 @@ class OriginalSnapshot:
             ratio = same / len(before)
             tolerance = UNCHANGED_TOLERANCE.get(family, 0.0)
             status: Status = "fail" if ratio > tolerance else "pass"
+            if family == "categorical":
+                status = "warn" if ratio > UNCHANGED_TOLERANCE["faker"] else "pass"
             report.add(f"original_values:{table}.{column}", status,
                        f"{same}/{len(before)} rows kept their original value "
                        f"(tolerance {tolerance:.0%})", unchanged=same, total=len(before))
@@ -121,7 +130,9 @@ def capture_originals(db: Database, schema: Schema, strategy: StrategyFile,
             continue
         for cname, col_rule in rule.columns.items():
             if isinstance(col_rule, DeterministicStrategy):
-                snapshot.capture(db, schema, tname, cname, "deterministic")
+                kind = strategy.groups[col_rule.group].kind
+                snapshot.capture(db, schema, tname, cname,
+                                 "faker" if kind == "faker" else "deterministic")
             elif isinstance(col_rule, FakerStrategy) and col_rule.where is None:
                 snapshot.capture(db, schema, tname, cname, "faker")
         for column, set_name in strategy.address_columns().get(tname, {}).items():
@@ -269,8 +280,10 @@ def sensitive_scan(db: Database, schema: Schema, strategy: StrategyFile, cfg: Va
                 continue
             if rule.action == "anonymize":
                 col_rule = rule.columns.get(cname)
-                # scan columns kept as-is and JSON documents; skip transformed columns
-                if not isinstance(col_rule, (KeepStrategy, JsonStrategy)):
+                # scan columns kept as-is, and JSON documents whose unlisted values are kept
+                # (listed JSON paths are transformed and would only yield false positives)
+                scan_json = isinstance(col_rule, JsonStrategy) and col_rule.others == "keep"
+                if not isinstance(col_rule, KeepStrategy) and not scan_json:
                     continue
             sql = (f"SELECT {quote_ident(cname)} FROM {quote_ident(tname)} WHERE "
                    f"{quote_ident(cname)} IS NOT NULL LIMIT {int(scan.sample_rows)}")

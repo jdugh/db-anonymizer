@@ -36,6 +36,8 @@ from db_anonymizer.strategy import AddressSet, StrategyFile
 log = logging.getLogger(__name__)
 
 BATCH = 1000
+_LOCATING_ROLES = {"housenumber", "street", "full_address", "postcode", "city", "insee",
+                   "lat", "lon", "geometry", "ban_id", "department", "region", "rep"}
 INDEX_FILENAME = "ban-index.sqlite"
 _POINT = re.compile(r"POINT\s*\(\s*(-?[\d.]+)\s+(-?[\d.]+)\s*\)", re.IGNORECASE)
 
@@ -67,6 +69,8 @@ def _params(cfg: AppConfig, aset: AddressSet) -> tuple[DonutParams, str]:
         else base.min_candidates,
         on_failure=over.on_failure or base.on_failure,
         max_expansions=base.max_expansions,
+        exclude_same_street=over.exclude_same_street if over.exclude_same_street is not None
+        else base.exclude_same_street,
         expansion_factor=base.expansion_factor,
     )
     return params, over.on_missing_coordinates or base.on_missing_coordinates
@@ -261,6 +265,15 @@ class _Applier:
         for pk_values, values in list(self.rows()):
             if all(values.get(r) is None for r in roles):
                 continue  # no address at all: nothing to hide
+            if all(values.get(r) is None for r in roles if r in _LOCATING_ROLES):
+                # Only a complement ("3rd floor"): not locatable, apply the complement policy.
+                if "complement" in self.fields and self.aset.complement != "keep":
+                    new = self._fit({r: (None if r != "complement" else
+                                         {"null": None, "empty": ""}[self.aset.complement])
+                                     for r in roles})
+                    values_ = [new[r] for r in roles for _ in range(2 if r == "geometry" else 1)]
+                    pending.append((*values_, *pk_values))
+                continue
             original = self._original(values)
             result = self._resolve(original, values)
             if result is not None:

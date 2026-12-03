@@ -36,6 +36,8 @@ secrets/*
 !datasets/.gitkeep
 !secrets/.gitkeep
 !secrets/README.md
+exports/*
+!exports/.gitkeep
 *.sql
 *.sql.gz
 *.sql.age

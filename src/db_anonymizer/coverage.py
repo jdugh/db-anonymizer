@@ -80,7 +80,8 @@ def _check_column(table: Table, column: Column, rule: ColumnStrategy, report: Co
     if isinstance(rule, NullStrategy) and not column.nullable:
         report.errors.append(f"{where}: 'null' strategy on a NOT NULL column")
     unconditional = getattr(rule, "where", None) is None
-    if isinstance(rule, (NullStrategy, EmptyStrategy, FixedStrategy)) and unconditional \
+    # NULLs never collide in a MySQL UNIQUE index; any other constant does.
+    if isinstance(rule, (EmptyStrategy, FixedStrategy)) and unconditional \
             and table.is_unique(column.name):
         report.errors.append(f"{where}: constant strategy on a UNIQUE column")
     if isinstance(rule, FixedStrategy):

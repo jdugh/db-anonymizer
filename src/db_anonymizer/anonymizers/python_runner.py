@@ -86,6 +86,8 @@ def build_python_plan(strategy: StrategyFile, schema: Schema, registry: MapperRe
             if isinstance(col_rule, DeterministicStrategy):
                 mapper = registry.get(col_rule.group)
                 mapper.add_column_contract(column.max_length, numeric, where)
+                if table.in_unique_key(cname):
+                    mapper.require_unique()
                 plan.column_tasks.append(ColumnTask(tname, cname, mapper))
             elif isinstance(col_rule, FakerStrategy) and table.is_unique(cname):
                 if col_rule.where:
@@ -97,6 +99,7 @@ def build_python_plan(strategy: StrategyFile, schema: Schema, registry: MapperRe
                              normalize=[]),
                 )
                 mapper.add_column_contract(column.max_length, False, where)
+                mapper.require_unique()
                 plan.column_tasks.append(ColumnTask(tname, cname, mapper))
             elif isinstance(col_rule, JsonStrategy):
                 func, _ = make_json_function(col_rule, registry, faker)
