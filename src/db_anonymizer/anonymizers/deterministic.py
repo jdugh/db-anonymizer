@@ -160,7 +160,9 @@ class GroupMapper:
             self._assign(norm)
         mapped = self._mapping[norm]
         if self.definition.kind == "digits":
-            return self._fit(_reformat_digits(raw, mapped))
+            # Same digits everywhere; the raw formatting keeps the raw length, which already
+            # fits the column the raw value comes from (no group-wide truncation).
+            return _reformat_digits(raw, mapped)
         return mapped
 
     # -- generators ------------------------------------------------------------------------

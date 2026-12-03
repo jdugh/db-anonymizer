@@ -8,6 +8,7 @@ secret and never construct this class.
 from __future__ import annotations
 
 import logging
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from typing import Any
 from db_anonymizer.backup import (
     BackupRecord,
     create_backup,
+    destination_objects,
     drop_all_objects,
     estimate_size,
     import_dump_file,
@@ -88,6 +90,7 @@ class Publisher:
         self.private_dir = private_dir
         self.journal = journal
         self.result = PublishResult()
+        self.rollback_path: Path | None = None
 
     # -- checks ------------------------------------------------------------------------
     def _verify_identity(self, db: Database) -> None:
@@ -97,12 +100,20 @@ class Publisher:
         check_destination_allowed(self.cfg, identity, require_uuid=True)
         check_sentinel(self.cfg, db)
 
-    def _probe(self, db: Database) -> None:
+    def _check_grants(self, db: Database) -> None:
         missing = check_publish_privileges(db.grants(), self.dest.database)
         if missing:
             raise SafetyError(f"destination account lacks privileges: {', '.join(missing)}")
-        probe = f"{quote_ident(self.dest.database)}.{quote_ident('_dba_probe')}"
-        db.execute(f"CREATE TABLE IF NOT EXISTS {probe} (id INT PRIMARY KEY)")
+
+    def _probe(self, db: Database) -> None:
+        """Create/drop a uniquely named table. Runs AFTER the backup, under the lock."""
+        name = f"_dba_probe_{secrets.token_hex(6)}"
+        exists = db.scalar("SELECT COUNT(*) FROM information_schema.TABLES WHERE "
+                           "TABLE_SCHEMA=%s AND TABLE_NAME=%s", (self.dest.database, name))
+        if exists:
+            raise SafetyError("probe table name collision - aborting")
+        probe = f"{quote_ident(self.dest.database)}.{quote_ident(name)}"
+        db.execute(f"CREATE TABLE {probe} (id INT PRIMARY KEY)")
         db.execute(f"DROP TABLE {probe}")
         self.result.steps.append("capability_probe")
 
@@ -115,11 +126,12 @@ class Publisher:
         keep = {SENTINEL_TABLE, *self.cfg.sync.preserve_destination_tables}
         try:
             self._verify_identity(dest_db)
-            self._probe(dest_db)
+            self._check_grants(dest_db)
             if self.cfg.backup.enabled:
-                self.result.backup = create_backup(
+                objects = destination_objects(dest_db, self.dest.database)
+                self.result.backup, self.rollback_path = create_backup(
                     self.cfg, client, self.permit.run_id, timeout_s,
-                    estimate_size(dest_db, self.dest.database))
+                    estimate_size(dest_db, self.dest.database), objects, self.private_dir)
                 self.result.steps.append("backup")
             self.journal.write(run_id=self.permit.run_id, state="backup_done",
                                destination=self.dest.label,
@@ -129,6 +141,7 @@ class Publisher:
             if not locked:
                 raise SafetyError("destination is locked by another anonymizer run")
             self._verify_identity(dest_db)  # re-check right before destruction
+            self._probe(dest_db)
             self.journal.write(state="destination_modified")
             try:
                 self.result.dropped_objects = drop_all_objects(dest_db, self.dest.database, keep)
@@ -141,6 +154,9 @@ class Publisher:
             self.journal.write(state="published")
             self.result.state = "published"
         finally:
+            if self.rollback_path is not None and self.result.backup is not None \
+                    and self.result.backup.encrypted:
+                self.rollback_path.unlink(missing_ok=True)
             if locked:
                 dest_db.scalar("SELECT RELEASE_LOCK(%s)", (lock_name,))
             dest_db.close()
@@ -170,7 +186,8 @@ class Publisher:
                 "publication failed and no automatic restore is possible: destination state is "
                 "uncertain") from cause
         try:
-            restore_backup(self.cfg, db, client, self.result.backup, timeout_s)
+            restore_backup(self.cfg, db, client, self.result.backup, timeout_s,
+                           plaintext=self.rollback_path)
         except AnonymizerError as exc:
             self.journal.write(state="restore_failed", reason=type(exc).__name__)
             self.result.state = "restore_failed"

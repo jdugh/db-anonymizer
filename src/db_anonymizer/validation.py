@@ -16,6 +16,7 @@ from db_anonymizer.config import ValidationConfig
 from db_anonymizer.database import Database, quote_ident
 from db_anonymizer.schema_inspector import Schema
 from db_anonymizer.strategy import (
+    CustomStrategy,
     DeterministicStrategy,
     EmptyStrategy,
     FakerStrategy,
@@ -35,7 +36,7 @@ Status = Literal["pass", "warn", "fail"]
 # "categorical": <= CATEGORICAL_MAX distinct source values (civility, gender...): random
 # draws keep many values by chance, so the check is reported but never blocking.
 UNCHANGED_TOLERANCE = {"deterministic": 0.0, "address": 0.0, "faker": 0.10,
-                       "categorical": 1.0}
+                       "categorical": 1.0, "custom": 0.0}
 CATEGORICAL_MAX = 10
 
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@([A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+)")
@@ -135,6 +136,8 @@ def capture_originals(db: Database, schema: Schema, strategy: StrategyFile,
                                  "faker" if kind == "faker" else "deterministic")
             elif isinstance(col_rule, FakerStrategy) and col_rule.where is None:
                 snapshot.capture(db, schema, tname, cname, "faker")
+            elif isinstance(col_rule, CustomStrategy):
+                snapshot.capture(db, schema, tname, cname, "custom")
         for column, set_name in strategy.address_columns().get(tname, {}).items():
             role = next(r for r, c in strategy.address_sets[set_name].fields.items()
                         if c == column)
@@ -245,14 +248,22 @@ def check_policies(db: Database, strategy: StrategyFile, schema: Schema,
             continue
         for cname, col_rule in rule.columns.items():
             c = quote_ident(cname)
-            if getattr(col_rule, "where", None):
-                continue
+            where = getattr(col_rule, "where", None)
+            # Conditional rules are checked on the rows they target (trusted predicate from
+            # the strategy file); a predicate matching no row is reported.
+            scope = f" AND ({where})" if where else ""
+            if where and isinstance(col_rule, (NullStrategy, EmptyStrategy, FixedStrategy,
+                                               FakerStrategy)):
+                matched = int(db.scalar(f"SELECT COUNT(*) FROM {t} WHERE ({where})"))
+                if matched == 0:
+                    report.add(f"predicate:{tname}.{cname}", "warn",
+                               "the 'where' condition matches no row")
             if isinstance(col_rule, NullStrategy):
-                n = int(db.scalar(f"SELECT COUNT(*) FROM {t} WHERE {c} IS NOT NULL"))
+                n = int(db.scalar(f"SELECT COUNT(*) FROM {t} WHERE {c} IS NOT NULL{scope}"))
             elif isinstance(col_rule, EmptyStrategy):
-                n = int(db.scalar(f"SELECT COUNT(*) FROM {t} WHERE {c} <> ''"))
+                n = int(db.scalar(f"SELECT COUNT(*) FROM {t} WHERE {c} <> ''{scope}"))
             elif isinstance(col_rule, FixedStrategy):
-                n = int(db.scalar(f"SELECT COUNT(*) FROM {t} WHERE NOT ({c} <=> %s)",
+                n = int(db.scalar(f"SELECT COUNT(*) FROM {t} WHERE NOT ({c} <=> %s){scope}",
                                   (col_rule.value,)))
             else:
                 continue

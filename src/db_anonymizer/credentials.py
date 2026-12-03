@@ -80,6 +80,8 @@ def connection_password(conn: MySQLConnection, what: str) -> str | None:
 
 
 def _escape_option_value(value: str) -> str:
+    if any(c in value for c in "\r\n\x00"):
+        raise ConfigError("secrets must not contain line breaks or NUL characters")
     # MySQL option files: values may be quoted; backslash and quote must be escaped.
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'

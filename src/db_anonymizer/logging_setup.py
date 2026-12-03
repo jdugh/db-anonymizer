@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 from datetime import UTC, datetime
 
-from db_anonymizer.credentials import RedactingFilter
+from db_anonymizer.credentials import REDACTOR, RedactingFilter
 
+_QUOTED = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 _RESERVED = set(vars(logging.makeLogRecord({})).keys()) | {"message", "asctime"}
 
 
@@ -26,7 +28,7 @@ class JsonFormatter(logging.Formatter):
         }
         for key, value in vars(record).items():
             if key not in _RESERVED and not key.startswith("_"):
-                payload[key] = value
+                payload[key] = REDACTOR.redact(value) if isinstance(value, str) else value
         if record.exc_info and record.exc_info[0] is not None:
             payload["exc_type"] = record.exc_info[0].__name__
         return json.dumps(payload, default=str, ensure_ascii=False)
@@ -40,7 +42,8 @@ class TextFormatter(logging.Formatter):
         # Tracebacks may embed SQL fragments or values: only show the exception type in text
         # mode unless DEBUG is enabled.
         if logging.getLogger().isEnabledFor(logging.DEBUG):
-            return super().formatException(ei)  # type: ignore[arg-type]
+            # Quoted literals (possible row values in DB error messages) are masked.
+            return _QUOTED.sub("'***'", super().formatException(ei))  # type: ignore[arg-type]
         exc_type = ei[0] if isinstance(ei, tuple) else None
         return f"  ({getattr(exc_type, '__name__', 'error')} - use --log-level DEBUG for details)"
 

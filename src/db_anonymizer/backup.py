@@ -30,7 +30,7 @@ from db_anonymizer.mysql_tools import (
     stream_dump,
     verify_dump_file,
 )
-from db_anonymizer.sql_filter import SqlStreamFilter
+from db_anonymizer.sql_filter import DefinerStripper, SqlStreamFilter
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +46,7 @@ class BackupRecord:
     created: str
     encrypted: bool
     kind: str = "destination-backup"
+    objects: dict[str, int] | None = None
 
 
 def _safe_child(base: Path, name: str) -> Path:
@@ -82,8 +83,24 @@ def _age_encrypt(path: Path, recipients_file: Path) -> Path:
     return out
 
 
+def destination_objects(db: Database, database: str) -> dict[str, int]:
+    """Inventory of non-table objects (visible to the account) that a backup must keep."""
+    return {
+        "triggers": int(db.scalar("SELECT COUNT(*) FROM information_schema.TRIGGERS "
+                                  "WHERE TRIGGER_SCHEMA=%s", (database,))),
+        "routines": int(db.scalar("SELECT COUNT(*) FROM information_schema.ROUTINES "
+                                  "WHERE ROUTINE_SCHEMA=%s", (database,))),
+        "events": int(db.scalar("SELECT COUNT(*) FROM information_schema.EVENTS "
+                                "WHERE EVENT_SCHEMA=%s", (database,))),
+    }
+
+
 def create_backup(cfg: AppConfig, client: ClientContext, run_id: str, timeout_s: int,
-                  estimated_bytes: int) -> BackupRecord:
+                  estimated_bytes: int, objects: dict[str, int] | None = None,
+                  rollback_dir: Path | None = None) -> tuple[BackupRecord, Path]:
+    """Back up the destination. Returns the record and a PLAINTEXT path usable for an
+    automatic rollback (the backup itself, or - when encrypted - a 0600 copy kept in the
+    private run directory, i.e. tmpfs, until the publication ends)."""
     dest = cfg.destination
     assert dest is not None
     base = cfg.paths.backups_dir / cfg.project
@@ -92,29 +109,35 @@ def create_backup(cfg: AppConfig, client: ClientContext, run_id: str, timeout_s:
     path = _safe_child(base, f"{backup_id}.sql.gz")
     sink, commit = gzip_file_sink(path)
     try:
-        stream_dump(dump_args(client, dest.database), sink=sink,
-                    sql_filter=SqlStreamFilter(), timeout_s=timeout_s)
+        include = {k for k, v in (objects or {}).items() if v}
+        stream_dump(dump_args(client, dest.database, include_objects=include), sink=sink,
+                    sql_filter=None, timeout_s=timeout_s)
     except BaseException:
         discard_partial(path)
         raise
     result = commit()
     verify_dump_file(path)  # full read-back: the backup must be usable before we go on
-    final_path, encrypted = path, False
+    final_path, encrypted, rollback_path = path, False, path
     if cfg.backup.encryption == "age":
         assert cfg.backup.age_recipients_file is not None
+        if rollback_dir is None:
+            raise SafetyError("encrypted backups need a private rollback directory")
+        rollback_path = rollback_dir / f"rollback-{backup_id}.sql.gz"
+        shutil.copyfile(path, rollback_path)
+        rollback_path.chmod(0o600)
         final_path = _age_encrypt(path, cfg.resolve(cfg.backup.age_recipients_file))
         encrypted = True
     record = BackupRecord(
         backup_id=backup_id, project=cfg.project, destination=dest.label,
         file=final_path.name, sha256=sha256_file(final_path) if encrypted else result.sha256,
         size=final_path.stat().st_size, created=datetime.now(UTC).isoformat(),
-        encrypted=encrypted,
+        encrypted=encrypted, objects=objects,
     )
     manifest = _safe_child(base, f"{backup_id}.json")
     manifest.write_text(json.dumps(asdict(record), indent=2), encoding="utf-8")
     log.info("destination backup created: %s (%d bytes)", record.file, record.size)
     apply_retention(base, cfg.backup.retention_count)
-    return record
+    return record, rollback_path
 
 
 def list_backups(cfg: AppConfig) -> list[BackupRecord]:
@@ -151,11 +174,24 @@ def verify_backup(cfg: AppConfig, record: BackupRecord) -> Path:
 
 
 def drop_all_objects(db: Database, database: str, keep: set[str]) -> int:
-    """Drop every view and table of ``database`` except ``keep``. Returns the count."""
+    """Drop routines, events, views and tables of ``database`` except tables in ``keep``.
+
+    Triggers disappear with their tables. Returns the number of dropped objects."""
+    dropped = 0
+    q = quote_ident(database)
+    for name, rtype in db.fetchall("SELECT ROUTINE_NAME, ROUTINE_TYPE FROM "
+                                   "information_schema.ROUTINES WHERE ROUTINE_SCHEMA=%s",
+                                   (database,)):
+        db.execute(f"DROP {'FUNCTION' if rtype == 'FUNCTION' else 'PROCEDURE'} IF EXISTS "
+                   f"{q}.{quote_ident(name)}")
+        dropped += 1
+    for (name,) in db.fetchall("SELECT EVENT_NAME FROM information_schema.EVENTS "
+                               "WHERE EVENT_SCHEMA=%s", (database,)):
+        db.execute(f"DROP EVENT IF EXISTS {q}.{quote_ident(name)}")
+        dropped += 1
     db.execute("SET SESSION foreign_key_checks=0")
     rows = db.fetchall("SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES "
                        "WHERE TABLE_SCHEMA=%s", (database,))
-    dropped = 0
     for name, ttype in sorted(rows, key=lambda r: r[1] != "VIEW"):  # views first
         if name in keep:
             continue
@@ -166,18 +202,27 @@ def drop_all_objects(db: Database, database: str, keep: set[str]) -> int:
     return dropped
 
 
-def import_dump_file(client: ClientContext, database: str, path: Path, timeout_s: int) -> None:
+def import_dump_file(client: ClientContext, database: str, path: Path, timeout_s: int,
+                     *, trusted_backup: bool = False) -> None:
+    """Import a dump. Anonymized dumps go through the fail-closed filter; the destination's
+    own backups only get their DEFINER clauses removed (they may hold triggers/routines)."""
     sink = mysql_import_sink(client, database, timeout_s,
                              "SET SESSION foreign_key_checks=0; SET SESSION unique_checks=0;")
-    sink(SqlStreamFilter().filter(file_lines(path)))
+    filt = DefinerStripper() if trusted_backup else SqlStreamFilter()
+    sink(filt.filter(file_lines(path)))
 
 
 def restore_backup(cfg: AppConfig, dest_db: Database, client: ClientContext, record: BackupRecord,
-                   timeout_s: int, keep: set[str] | None = None) -> None:
+                   timeout_s: int, keep: set[str] | None = None,
+                   plaintext: Path | None = None) -> None:
     dest: MySQLConnection | None = cfg.destination
     assert dest is not None
-    path = verify_backup(cfg, record)
+    if plaintext is not None:
+        verify_dump_file(plaintext)
+        path = plaintext
+    else:
+        path = verify_backup(cfg, record)
     log.warning("restoring destination %s from backup %s", dest.label, record.backup_id)
     drop_all_objects(dest_db, dest.database, keep or set())
-    import_dump_file(client, dest.database, path, timeout_s)
+    import_dump_file(client, dest.database, path, timeout_s, trusted_backup=True)
     log.warning("destination restored from %s", record.backup_id)

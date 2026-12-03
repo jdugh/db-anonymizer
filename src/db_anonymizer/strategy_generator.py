@@ -133,7 +133,9 @@ def analyze(schema: Schema) -> tuple[dict[str, Any], list[Detection], list[str]]
             if column.generated:
                 columns[cname] = "keep"
                 continue
-            hit = classify_column(table, column)
+            is_key = column.name in table.primary_key or any(
+                column.name in fk.columns for fk in table.foreign_keys)
+            hit = None if is_key else classify_column(table, column)
             if hit is not None and not (_technical(table, column) and hit[0] in {
                     "external_id", "file_name"}):
                 category, proposal = hit

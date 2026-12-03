@@ -23,6 +23,7 @@ Example::
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -64,6 +65,8 @@ class GroupDef(_Strict):
     def _check(self) -> GroupDef:
         if self.kind == "faker" and not self.provider:
             raise ValueError("group kind=faker requires 'provider'")
+        if self.provider is not None and not re.fullmatch(r"[a-z][a-z0-9_]*", self.provider):
+            raise ValueError(f"invalid Faker provider name {self.provider!r}")
         if self.kind != "faker" and (self.provider or self.args):
             raise ValueError("'provider'/'args' are only valid for kind=faker")
         if not re.fullmatch(r"[a-z0-9.\-]+\.[a-z]+", self.domain):
@@ -102,6 +105,13 @@ class EmptyStrategy(_WhereMixin):
 class FixedStrategy(_WhereMixin):
     strategy: Literal["fixed"]
     value: Scalar
+
+    @field_validator("value")
+    @classmethod
+    def _finite(cls, value: Scalar) -> Scalar:
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("fixed value must be a finite number")
+        return value
 
 
 class FakerStrategy(_WhereMixin):
@@ -226,7 +236,8 @@ class AddressSet(_Strict):
     fields: dict[AddressRole, str]
     full_address_template: str = "{housenumber}{rep} {street}, {postcode} {city}"
     complement: Literal["null", "empty", "keep"] = "null"
-    geometry_srid: int = 4326
+    # Only WGS84 (SRID 4326) geometries are supported in V1 (no reprojection).
+    geometry_srid: Literal[4326] = 4326
     params: GeoParams = GeoParams()
 
     @model_validator(mode="after")

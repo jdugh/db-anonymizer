@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import re
 from collections.abc import Iterator
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from db_anonymizer.config import AppConfig, DumpFileSource, MySQLConnection
-from db_anonymizer.database import Database, quote_ident
+from db_anonymizer.database import Database, ServerIdentity, quote_ident
 from db_anonymizer.errors import ConfigError, SafetyError
 from db_anonymizer.mysql_tools import (
     ClientContext,
@@ -30,6 +31,7 @@ from db_anonymizer.strategy import StrategyFile
 log = logging.getLogger(__name__)
 
 # Workspace session settings applied before replaying a dump.
+REGISTRY_NAME = "workspace-databases.json"
 _IMPORT_INIT = "SET SESSION foreign_key_checks=0; SET SESSION unique_checks=0;"
 
 
@@ -76,14 +78,44 @@ class Workspace:
     def db(self) -> Database:
         return Database(self.conn_cfg, "workspace").connect()
 
+    # -- registry of databases created by this tool ------------------------------------
+    @property
+    def _registry_path(self) -> Path:
+        return self.cfg.paths.workspace_dir / REGISTRY_NAME
+
+    def _registry(self) -> set[str]:
+        try:
+            data = json.loads(self._registry_path.read_text(encoding="utf-8"))
+            return {str(x) for x in data} if isinstance(data, list) else set()
+        except (OSError, json.JSONDecodeError):
+            return set()
+
+    def _save_registry(self, names: set[str]) -> None:
+        self._registry_path.parent.mkdir(parents=True, exist_ok=True)
+        self._registry_path.write_text(json.dumps(sorted(names)), encoding="utf-8")
+
+    def check_isolation(self, *others: ServerIdentity | None) -> None:
+        """The workspace server must be dedicated: never the source or destination server."""
+        own = self.admin().identity()
+        for other in others:
+            if other is not None and own.same_server(other):
+                raise SafetyError("the workspace server is the source or destination server "
+                                  f"(server_uuid {own.server_uuid}): refusing")
+
     def purge_leftovers(self) -> list[str]:
-        """Drop databases left by interrupted runs (only those carrying our prefix)."""
+        """Drop databases left by interrupted runs: ONLY those this tool recorded creating."""
         prefix = self.cfg.workspace.database_prefix
+        registry = self._registry()
+        existing = {str(r[0]) for r in self.admin().fetchall("SHOW DATABASES")}
         dropped = []
-        for (name,) in self.admin().fetchall("SHOW DATABASES"):
-            if str(name).startswith(prefix) and name != self.database:
-                self.admin().execute(f"DROP DATABASE {quote_ident(str(name))}")
-                dropped.append(str(name))
+        for name in sorted(registry):
+            if name == self.database or not name.startswith(prefix):
+                continue
+            if name in existing:
+                self.admin().execute(f"DROP DATABASE {quote_ident(name)}")
+                dropped.append(name)
+            registry.discard(name)
+        self._save_registry(registry)
         if dropped:
             log.warning("workspace: dropped %d leftover databases", len(dropped))
         return dropped
@@ -93,6 +125,7 @@ class Workspace:
             raise SafetyError("workspace database name does not carry the configured prefix")
         if self.admin().database_exists(self.database):
             raise SafetyError(f"workspace database {self.database} already exists")
+        self._save_registry(self._registry() | {self.database})  # recorded BEFORE creation
         self.admin().execute(f"CREATE DATABASE {quote_ident(self.database)} "
                              "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci")
         self.client = make_client(self.conn_cfg, "workspace", self.private_dir)
@@ -100,6 +133,7 @@ class Workspace:
     def drop(self) -> None:
         with contextlib.suppress(Exception):
             self.admin().execute(f"DROP DATABASE IF EXISTS {quote_ident(self.database)}")
+            self._save_registry(self._registry() - {self.database})
             log.info("workspace database dropped")
 
     def close(self) -> None:

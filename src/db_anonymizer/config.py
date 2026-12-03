@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from db_anonymizer.errors import ConfigError
 
 _PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
-_IDENT = re.compile(r"^[A-Za-z0-9_$\-]{1,64}$")
+_IDENT = re.compile(r"[A-Za-z0-9_$\-]{1,64}")
 
 DEFAULT_DENY_PATTERNS = [
     r"(^|[_\-])(prod|production|prd|live)([_\-]|$)",
@@ -63,7 +63,7 @@ class MySQLConnection(StrictModel):
     @field_validator("database", "username")
     @classmethod
     def _identifier(cls, value: str) -> str:
-        if not _IDENT.match(value):
+        if not _IDENT.fullmatch(value):
             raise ValueError(f"invalid MySQL identifier: {value!r}")
         return value
 
@@ -230,7 +230,10 @@ class SafetyConfig(StrictModel):
     @classmethod
     def _compile(cls, values: list[str]) -> list[str]:
         for pattern in values:
-            re.compile(pattern)
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"invalid regular expression {pattern!r}: {exc}") from None
         return values
 
 
@@ -302,6 +305,9 @@ class AppConfig(StrictModel):
             src = self.source
             if src.username == dest.username:
                 raise ValueError("source and destination must use distinct MySQL accounts")
+        if isinstance(self.source, MySQLConnection) \
+                and self.source.username == self.workspace.username:
+            raise ValueError("source and workspace must use distinct MySQL accounts")
         if dest is not None and dest.username == self.workspace.username:
             raise ValueError("destination and workspace must use distinct MySQL accounts")
         return self

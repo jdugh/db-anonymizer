@@ -44,17 +44,21 @@ def run_lock(workspace_dir: Path, run_id: str) -> Iterator[None]:
     """
     workspace_dir.mkdir(parents=True, exist_ok=True)
     path = workspace_dir / LOCK_NAME
-    handle = path.open("a+", encoding="utf-8")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    handle = os.fdopen(fd, "r+", encoding="utf-8")
     try:
+        handle.seek(0)  # the lock always covers byte 0 (msvcrt locks a byte range)
         if not _try_lock(handle):
-            handle.seek(0)
-            holder = handle.read().strip() or "unknown"
+            holder = "unknown"
+            with contextlib.suppress(OSError):
+                handle.seek(1)  # holder info is written after the locked byte
+                holder = handle.read().strip() or "unknown"
             raise LockBusyError(f"another execution is running (lock held by: {holder[:200]})")
         handle.seek(0)
+        handle.write(" " + json.dumps({"run_id": run_id, "pid": os.getpid(),
+                                       "host": socket.gethostname(),
+                                       "started": datetime.now(UTC).isoformat()}))
         handle.truncate()
-        handle.write(json.dumps({"run_id": run_id, "pid": os.getpid(),
-                                 "host": socket.gethostname(),
-                                 "started": datetime.now(UTC).isoformat()}))
         handle.flush()
         yield
     finally:
@@ -85,7 +89,7 @@ class PublicationJournal:
 
     def ensure_clear(self) -> None:
         data = self.read()
-        if data and data.get("state") not in self.SAFE_FINAL:
+        if data is not None and data.get("state") not in self.SAFE_FINAL:
             raise SafetyError(
                 f"previous publication (run {data.get('run_id')}) ended in state "
                 f"{data.get('state')!r}: the destination state is uncertain. Restore it "

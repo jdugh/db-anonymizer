@@ -219,6 +219,7 @@ class Pipeline:
                                                              cfg.source.database)
                 if self.opt.mode == "sync":
                     dest_identity = self._destination_gate(src_identity)
+                workspace.check_isolation(src_identity, dest_identity)
                 workspace.purge_leftovers()
                 workspace.create()
 
@@ -289,6 +290,10 @@ class Pipeline:
 
                 with report.step("post_anonymize_hooks"):
                     self._run_hooks("post_anonymize", wdb, workspace.database, registry)
+                # Every mutating hook runs BEFORE validation, so that what is validated is
+                # exactly what is exported.
+                with report.step("pre_export_hooks"):
+                    self._run_hooks("pre_export", wdb, workspace.database, registry)
                 report.transformations["mapping_groups"] = len(registry.mappers)
                 report.artifacts["groups"] = registry.stats()
 
@@ -308,8 +313,6 @@ class Pipeline:
                             "blocking validation failed: "
                             + ", ".join(c.name for c in vreport.failed))
                 expected_counts = count_rows(wdb, list(schema.base_tables))
-                with report.step("pre_export_hooks"):
-                    self._run_hooks("pre_export", wdb, workspace.database, registry)
 
             with report.step("export_anonymized"):
                 dump_path = self._export(workspace)

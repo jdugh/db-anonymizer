@@ -25,12 +25,13 @@ _GRANT_RE = re.compile(r"^GRANT\s+(.+?)\s+ON\s+(\S+)\s+TO\s", re.IGNORECASE)
 
 def is_local_host(host: str) -> bool:
     """Hosts for which TLS is not required (loopback, Docker service names, host gateway)."""
-    if host in {"localhost", "host.docker.internal"} or "." not in host:
+    if host in {"localhost", "host.docker.internal"}:
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
     except ValueError:
-        return False
+        # Not an IP literal: a bare name without dots is a Docker service / container name.
+        return "." not in host and ":" not in host
 
 
 @dataclass

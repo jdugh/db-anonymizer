@@ -99,7 +99,31 @@ class SqlStreamFilter:
                 yield out
 
 
-_QUOTED = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+class DefinerStripper:
+    """Filter for restoring the destination's OWN backup (trusted content).
+
+    Triggers / routines / events of the destination are kept (exact rollback), but DEFINER
+    clauses are removed so that objects are owned by the restoring account, and replication
+    metadata is dropped. Data lines are never inspected.
+    """
+
+    def filter(self, lines: Iterable[bytes]) -> Iterator[bytes]:
+        for line in lines:
+            if line.startswith(_DATA_PREFIXES):
+                yield line
+                continue
+            if _GTID.match(line) or _COMMENT_GTID.match(line):
+                continue
+            if b"DEFINER" in line.upper():
+                cleaned = _DEFINER_CLAUSE.sub(b"", line)
+                yield _SQL_SECURITY.sub(b"SQL SECURITY INVOKER", cleaned)
+            else:
+                yield line
+
+
+# MySQL prints values unescaped (o'brien...): everything between the first and the last
+# quote of a line is masked, which may also hide a key name but never leaks a value.
+_QUOTED = re.compile(r"'.*'|\".*\"")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _MYSQL_ERR = re.compile(r"ERROR\s+(\d{4,5})(?:\s+\((\w+)\))?")
 

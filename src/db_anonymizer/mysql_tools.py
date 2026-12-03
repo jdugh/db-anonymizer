@@ -117,9 +117,20 @@ def run_sql(client: ClientContext, sql: str, *, database: str | None = None,
     _wait(proc, collector, "mysql", timeout_s)
 
 
+_OBJECT_FLAGS = {"triggers": "--skip-triggers", "routines": "--skip-routines",
+                 "events": "--skip-events"}
+
+
 def dump_args(client: ClientContext, database: str, *, tables: list[str] | None = None,
-              ignore_tables: list[str] | None = None, no_data: bool = False) -> list[str]:
-    args = [*client.base_args(MYSQLDUMP), *DUMP_BASE_OPTS]
+              ignore_tables: list[str] | None = None, no_data: bool = False,
+              include_objects: set[str] | None = None) -> list[str]:
+    """mysqldump arguments. Source copies never include triggers/routines/events;
+    destination backups include those that exist (``include_objects``) for exact rollback."""
+    opts = list(DUMP_BASE_OPTS)
+    for kind in include_objects or set():
+        opts.remove(_OBJECT_FLAGS[kind])
+        opts.append(f"--{kind}")
+    args = [*client.base_args(MYSQLDUMP), *opts]
     if no_data:
         args.append("--no-data")
     for table in ignore_tables or []:

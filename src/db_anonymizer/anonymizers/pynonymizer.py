@@ -11,6 +11,7 @@ SQL literals are always generated here from typed values (never copied from conf
 from __future__ import annotations
 
 import logging
+import math
 import os
 import subprocess
 import sys
@@ -41,6 +42,8 @@ def sql_literal(value: Any) -> str:
         return "(NULL)"
     if isinstance(value, bool):
         return "(1)" if value else "(0)"
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("non-finite numbers cannot be used as SQL literals")
     if isinstance(value, (int, float)):
         return f"({value!r})"
     text = str(value).replace("\\", "\\\\").replace("'", "''").replace("\x00", "")
