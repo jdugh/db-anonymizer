@@ -74,10 +74,16 @@ def _age_encrypt(path: Path, recipients_file: Path) -> Path:
     if shutil.which("age") is None:
         raise ExternalToolError("backup encryption requested but the 'age' binary is missing")
     out = path.with_suffix(path.suffix + ".age")
-    proc = subprocess.run(["age", "-R", str(recipients_file), "-o", str(out), str(path)],  # noqa: S603,S607
-                          capture_output=True, check=False)
-    if proc.returncode != 0:
-        raise ExternalToolError("age encryption failed")
+    try:
+        proc = subprocess.run(["age", "-R", str(recipients_file), "-o", str(out),  # noqa: S603,S607
+                               str(path)], capture_output=True, check=False)
+        if proc.returncode != 0:
+            raise ExternalToolError("age encryption failed")
+    except BaseException:
+        # never leave a plaintext backup (nor a partial ciphertext) behind
+        path.unlink(missing_ok=True)
+        out.unlink(missing_ok=True)
+        raise
     path.unlink()
     out.chmod(0o600)
     return out

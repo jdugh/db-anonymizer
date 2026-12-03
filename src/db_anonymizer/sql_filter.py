@@ -115,8 +115,9 @@ class DefinerStripper:
             if _GTID.match(line) or _COMMENT_GTID.match(line):
                 continue
             if b"DEFINER" in line.upper():
-                cleaned = _DEFINER_CLAUSE.sub(b"", line)
-                yield _SQL_SECURITY.sub(b"SQL SECURITY INVOKER", cleaned)
+                # Only the owner clause is removed (objects become owned by the restoring
+                # account, checked beforehand by the publisher); SQL SECURITY is kept as dumped.
+                yield _DEFINER_CLAUSE.sub(b"", line)
             else:
                 yield line
 

@@ -33,6 +33,7 @@ from db_anonymizer.credentials import private_dir, read_secret
 from db_anonymizer.database import Database, ServerIdentity, quote_ident
 from db_anonymizer.errors import (
     AnonymizerError,
+    ConfigError,
     ExitCode,
     Interrupted,
     SafetyError,
@@ -47,8 +48,8 @@ from db_anonymizer.security import (
     check_not_same_database,
     check_sentinel,
     check_source_readonly,
-    check_tls_policy,
     confirmation_token,
+    enforce_tls_policy,
 )
 from db_anonymizer.strategy import (
     EmptyStrategy,
@@ -163,10 +164,7 @@ class Pipeline:
         dest = self.cfg.destination
         if dest is None:
             raise SafetyError("sync requires a destination")
-        if self.cfg.anonymization.strict_mode:
-            problems = check_tls_policy(dest, "destination")
-            if problems:
-                raise SafetyError("; ".join(problems))
+        self.report.warnings += enforce_tls_policy(self.cfg, dest, "destination")
         self.journal.ensure_clear()
         if self.opt.scheduled and not self.cfg.sync.schedule_enabled:
             raise SafetyError("scheduled sync requested but sync.schedule_enabled is false")
@@ -209,10 +207,7 @@ class Pipeline:
         try:
             with report.step("connections"):
                 if isinstance(cfg.source, MySQLConnection):
-                    if cfg.anonymization.strict_mode:
-                        problems = check_tls_policy(cfg.source, "source")
-                        if problems:
-                            raise SafetyError("; ".join(problems))
+                    report.warnings += enforce_tls_policy(cfg, cfg.source, "source")
                     src_db = Database(cfg.source, "source", read_only=True).connect()
                     src_identity = src_db.identity()
                     report.warnings += check_source_readonly(cfg, src_db.grants(),
@@ -317,6 +312,15 @@ class Pipeline:
             with report.step("export_anonymized"):
                 dump_path = self._export(workspace)
 
+            # Checked BEFORE any publication: a changing source aborts without touching the
+            # destination (the source is not read anymore after the export).
+            if before_checksum and src_db is not None and source_schema is not None:
+                with report.step("verify_source_unchanged"):
+                    after = self._source_checksum(src_db, source_schema)
+                    changed = sorted(t for t in before_checksum if before_checksum[t] != after[t])
+                    if changed:
+                        raise SafetyError(f"source tables changed during the run: {changed}")
+
             if self.opt.mode == "sync":
                 assert dest_identity is not None and cfg.destination is not None
                 permit = issue_permit(self.run_id, cfg.destination.label,
@@ -324,19 +328,14 @@ class Pipeline:
                 publisher = Publisher(cfg, permit, pdir, self.journal)
                 with report.step("publish"):
                     try:
-                        publisher.publish(dump_path, expected_counts, cfg.sync.step_timeout_s)
+                        publisher.publish(dump_path, expected_counts, cfg.sync.step_timeout_s,
+                                          dump_has_views=bool(schema.views))
                     finally:
                         report.artifacts["publication"] = publisher.result.as_dict()
                 with report.step("post_publish_hooks"), \
                         Database(cfg.destination, "destination") as ddb:
                     self._run_hooks("post_publish", ddb, cfg.destination.database)
 
-            if before_checksum and src_db is not None and source_schema is not None:
-                with report.step("verify_source_unchanged"):
-                    after = self._source_checksum(src_db, source_schema)
-                    changed = sorted(t for t in before_checksum if before_checksum[t] != after[t])
-                    if changed:
-                        raise SafetyError(f"source tables changed during the run: {changed}")
             report.finish("success", ExitCode.OK)
         except AnonymizerError as exc:
             report.errors.append(str(exc))
@@ -367,6 +366,9 @@ class Pipeline:
             self.report.warnings.append(f"{len(objects.events)} events are not copied")
 
     def _coverage(self, schema: Schema) -> None:
+        if self.strategy.address_sets and not self.cfg.anonymization.geographic.enabled:
+            raise ConfigError("the strategy declares address_sets but "
+                              "anonymization.geographic.enabled is false")
         coverage = check_coverage(schema, self.strategy)
         self.report.warnings.extend(coverage.warnings)
         coverage.raise_if_blocking(self.cfg.anonymization.strict_mode)

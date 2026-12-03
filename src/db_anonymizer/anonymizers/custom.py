@@ -10,7 +10,7 @@ Plugin example (``plugins/db_anonymizer_plugins/my_app.py``)::
 
     @register_transformer("my_app.mask_reference")
     def mask_reference(value, ctx, **args):
-        return None if value is None else "REF-" + ctx.mapper("ref").map(str(value))[:8]
+        return None if value is None else "REF-" + ctx.registry.get("ref").map(str(value))[:8]
 
     @register_hook("my_app.disable_webhooks")
     def disable_webhooks(ctx):

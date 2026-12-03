@@ -30,7 +30,7 @@ from db_anonymizer.security import (
     expected_target_id,
     read_sentinel,
 )
-from db_anonymizer.strategy import StrategyFile
+from db_anonymizer.strategy import StrategyFile, load_strategy
 from db_anonymizer.strategy_generator import analyze
 from db_anonymizer.validation import (
     ValidationReport,
@@ -59,7 +59,7 @@ def run_check(cfg: AppConfig, *, with_destination: bool) -> list[dict[str, Any]]
     src_identity = None
     if isinstance(cfg.source, MySQLConnection):
         for problem in check_tls_policy(cfg.source, "source"):
-            _item(results, "source_tls", "fail" if cfg.anonymization.strict_mode else "warn",
+            _item(results, "source_tls", "warn" if cfg.safety.allow_insecure_remote else "fail",
                   problem)
         try:
             with Database(cfg.source, "source", read_only=True) as db:
@@ -98,9 +98,14 @@ def run_check(cfg: AppConfig, *, with_destination: bool) -> list[dict[str, Any]]
         _check_destination(cfg, src_identity, results)
     elif cfg.destination is not None:
         _item(results, "destination", "skipped", "use --destination to check it (reads its secret)")
-    strategy_path = cfg.strategy_path
-    _item(results, "strategy_file", "ok" if strategy_path.is_file() else "fail",
-          str(cfg.anonymization.strategy_file))
+    try:
+        strategy = load_strategy(cfg.strategy_path)
+        _item(results, "strategy_file", "ok", str(cfg.anonymization.strategy_file))
+        if strategy.address_sets and not cfg.anonymization.geographic.enabled:
+            _item(results, "geographic_enabled", "fail",
+                  "address_sets declared but anonymization.geographic.enabled is false")
+    except ConfigError as exc:
+        _item(results, "strategy_file", "fail", str(exc).splitlines()[0])
     if cfg.anonymization.geographic.enabled:
         index = cfg.ban_dir / "ban-index.sqlite"
         _item(results, "ban_index", "ok" if index.is_file() else "fail",
@@ -116,7 +121,7 @@ def _check_destination(cfg: AppConfig, src_identity: Any, results: list[dict[str
     dest = cfg.destination
     assert dest is not None
     for problem in check_tls_policy(dest, "destination"):
-        _item(results, "destination_tls", "fail" if cfg.anonymization.strict_mode else "warn",
+        _item(results, "destination_tls", "warn" if cfg.safety.allow_insecure_remote else "fail",
               problem)
     try:
         check_destination_name(cfg)

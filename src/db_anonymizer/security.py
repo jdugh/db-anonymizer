@@ -45,7 +45,8 @@ class GrantSummary:
             if db_part == "*" or _db_pattern_matches(db_part, database):
                 result |= privs
         if "ALL PRIVILEGES" in result or "ALL" in result:
-            result |= _WRITE_PRIVILEGES | _PUBLISH_PRIVILEGES
+            result |= _WRITE_PRIVILEGES | _PUBLISH_PRIVILEGES | {
+                p for ps in _OBJECT_PRIVILEGES.values() for p in ps}
         return result
 
 
@@ -64,6 +65,15 @@ def parse_grants(grants: list[str]) -> GrantSummary:
         privs = {p.strip().upper().split("(")[0].strip() for p in match.group(1).split(",")}
         summary.privileges_by_scope.setdefault(match.group(2), set()).update(privs)
     return summary
+
+
+def enforce_tls_policy(cfg: AppConfig, conn: MySQLConnection, role: str) -> list[str]:
+    """Raise on a remote connection without verified TLS, unless explicitly allowed
+    (``safety.allow_insecure_remote``), in which case the problems are returned as warnings."""
+    problems = check_tls_policy(conn, role)
+    if problems and not cfg.safety.allow_insecure_remote:
+        raise SafetyError("; ".join(problems) + " (or set safety.allow_insecure_remote: true)")
+    return problems
 
 
 def check_tls_policy(conn: MySQLConnection, role: str) -> list[str]:
@@ -140,9 +150,23 @@ def check_source_readonly(cfg: AppConfig, grants: list[str], database: str) -> l
     return []
 
 
-def check_publish_privileges(grants: list[str], database: str) -> list[str]:
+_OBJECT_PRIVILEGES = {
+    "views": {"CREATE VIEW", "SHOW VIEW"},
+    "triggers": {"TRIGGER"},
+    "routines": {"CREATE ROUTINE", "ALTER ROUTINE"},
+    "events": {"EVENT"},
+}
+
+
+def check_publish_privileges(grants: list[str], database: str,
+                             objects: dict[str, bool] | None = None) -> list[str]:
+    """Missing privileges to publish (and roll back) the given object kinds."""
     privs = parse_grants(grants).privileges_on(database)
-    return sorted(_PUBLISH_PRIVILEGES - privs)
+    needed = set(_PUBLISH_PRIVILEGES)
+    for kind, present in (objects or {}).items():
+        if present:
+            needed |= _OBJECT_PRIVILEGES.get(kind, set())
+    return sorted(needed - privs)
 
 
 def read_sentinel(db: Database, database: str) -> str | None:

@@ -37,15 +37,15 @@ traitements, dans un volume `datasets/ban/`. Aucun géocodage externe n'est jama
 
 | Service | Image | Rôle | Réseau |
 |---|---|---|---|
-| `anonymizer` | build local (`python:3.12-slim-bookworm` + clients `mysql`/`mysqldump` 8.4 Oracle) | CLI, orchestration | `internal` + `egress` |
-| `workspace-db` | `mysql:8.4.x` (épinglée) | base de travail jetable, `tmpfs` par défaut | `internal` uniquement |
+| `anonymizer` | build local (`python:3.12-slim-bookworm` + clients `mysql`/`mysqldump` 8.4 Oracle) | CLI, orchestration | `workspace` + `egress` |
+| `workspace-db` | `mysql:8.4.x` (épinglée) | base de travail jetable, `tmpfs` par défaut | `workspace` uniquement |
 | `scheduler` (profil `scheduler`) | même image que `anonymizer` + Supercronic | planification CRON, désactivée par défaut | idem anonymizer |
 | `demo-source`, `demo-destination` (compose démo) | `mysql:8.4.x` | bases fictives | `demo` |
 
 - `workspace-db` n'a **aucun port publié**, l'`event_scheduler` est désactivé, les binlogs sont
   désactivés et son `datadir` est un `tmpfs` (taille configurable) : les données brutes ne
   persistent pas après l'arrêt du conteneur.
-- Le réseau `internal` est déclaré `internal: true` : `workspace-db` ne peut joindre ni Internet ni
+- Le réseau `workspace` est déclaré `internal: true` : `workspace-db` ne peut joindre ni Internet ni
   la destination.
 - `anonymizer` et `scheduler` tournent avec un utilisateur non-root (`uid 10001`). Le socket Docker
   n'est jamais monté.
@@ -61,10 +61,10 @@ leur version est vérifiée au build.
 
 | Module | Responsabilité |
 |---|---|
-| `cli.py` | CLI Typer : `check`, `inspect`, `generate-strategy`, `plan`, `update-ban`, `build-ban-index`, `dry-run`, `export`, `sync`, `validate`, `restore`, `reports`, `cleanup` |
+| `cli.py` | CLI Typer : `check`, `inspect`, `generate-strategy`, `plan`, `mark-destination`, `update-ban`, `build-ban-index`, `dry-run`, `export`, `sync`, `validate`, `restore`, `reports`, `cleanup` |
 | `config.py` | Modèles Pydantic stricts (`extra="forbid"`) : configuration d'exécution |
 | `strategy.py` | Modèles Pydantic du fichier de stratégies + contrôles de cohérence avec le schéma |
-| `secrets.py` | Résolution des secrets (variables d'environnement, Docker Secrets), fichiers d'options MySQL privés, masquage dans les logs |
+| `credentials.py` | Résolution des secrets (variables d'environnement, Docker Secrets), fichiers d'options MySQL privés, masquage dans les logs |
 | `database.py` | Connexions PyMySQL (TLS, timeouts, retry limité), sessions lecture seule, `quote_ident` |
 | `mysql_tools.py` | Exécution sécurisée de `mysql`/`mysqldump` (mot de passe via `--defaults-extra-file`), filtres de flux SQL (DEFINER, objets interdits) |
 | `schema_inspector.py` | Lecture d'`INFORMATION_SCHEMA`, heuristiques de sensibilité, empreinte du schéma |
@@ -266,3 +266,25 @@ réidentification ; l'effacement physique des données temporaires n'est pas gar
 | Dry-run garanti par convention | haute | **Partiellement** : le secret destination n'est jamais lu (test négatif). Pas de profil Docker séparé en V1 (documenté) |
 | Absence de candidat géographique | haute | **Corrigé** : machine d'états fail-closed explicite + tests |
 | Tests sans plateforme OVH | haute | **Partiellement** : sonde de capacités avant destruction + procédure de qualification OVH documentée ; la CI reste indépendante d'OVH |
+
+## 8. Revues d'implémentation Codex (2026-12-03) — suites données
+
+Deux itérations (limite fixée par `CLAUDE.md`). Les constats ont été corrigés dans le code et
+couverts par des tests ; la troisième revue n'a pas été lancée sans autorisation explicite.
+
+| Itération | Constat Codex | Sévérité | Décision |
+|---|---|---|---|
+| 1 | Sonde de capacités pouvant supprimer une table `_dba_probe` existante avant sauvegarde | critique | **Corrigé** : nom aléatoire vérifié absent, sonde après sauvegarde et verrou |
+| 1 | Hooks `pre_export` exécutés après la validation | critique | **Corrigé** : tous les hooks modifiants avant la validation |
+| 1 | Purge du workspace par préfixe | haute | **Corrigé** : registre des bases créées + serveur workspace distinct de la source et de la destination |
+| 1 | Sauvegardes `age` non restaurables automatiquement | haute | **Corrigé** : copie de restauration en clair (0600, tmpfs) le temps de la publication |
+| 1 | Triggers/routines/événements de la destination non sauvegardés | haute | **Corrigé** : inventaire + options mysqldump correspondantes, suppression des objets périmés |
+| 1 | Règles conditionnelles / custom non validées | haute | **Corrigé** : contrôle sur les lignes ciblées, snapshot des colonnes custom |
+| 1 | SRID ≠ 4326 mal géré | haute | **Corrigé** : seul SRID 4326 accepté (limite V1) |
+| 1 | Tracebacks DEBUG avec valeurs | moyenne | **Corrigé** : littéraux masqués |
+| 2 | Verrou destination pris après l'instantané (restauration d'un état périmé) | critique | **Corrigé** : `GET_LOCK` avant inventaire et sauvegarde, conservé jusqu'à la fin |
+| 2 | Échec du chiffrement laissant un dump en clair | haute | **Corrigé** : nettoyage du clair et du chiffré partiel |
+| 2 | Droits vérifiés insuffisants pour recréer les objets au rollback | haute | **Corrigé** : droits exigés selon l'inventaire et le contenu du dump (vues, triggers, routines, événements) |
+| 2 | La restauration modifie les `DEFINER` | haute | **Désaccord partiel** : restaurer les `DEFINER` d'origine exige `SET_ANY_DEFINER`, indisponible sur OVH. À la place, la publication est **refusée** si des objets appartiennent à un autre compte, sauf `sync.allow_definer_remap: true` ; `SQL SECURITY` n'est plus réécrit à la restauration |
+| 2 | Faker conditionnel non validé | haute | **Corrigé** : snapshot des lignes ciblées par le prédicat |
+| 2 | Erreur de restauration masquée | moyenne | **Corrigé** : chaînage sur l'erreur de restauration + diagnostic assaini dans le journal |

@@ -173,13 +173,23 @@ def test_failed_publication_restores_destination(stack: str) -> None:
     assert anonymizer("restore", "--backup", backup_id, "--confirm", stack).returncode == 0
     before = {r[0] for r in sql("demo-destination", "SHOW TABLES", "crm_preprod")}
     assert before == {"_dba_target", "old_preprod_data"}
-    # 2. fault injection: the anonymized dump contains a view the account may not create
+    # 2. a missing privilege (needed for the dump's view) is refused BEFORE any destruction
     sql("demo-destination", "REVOKE CREATE VIEW ON crm_preprod.* FROM 'anon_writer'@'%'")
+    try:
+        result = anonymizer("sync", "--confirm", stack)
+        assert result.returncode == 3, result.stdout
+        assert "CREATE VIEW" in result.stdout
+    finally:
+        sql("demo-destination", "GRANT CREATE VIEW ON crm_preprod.* TO 'anon_writer'@'%'")
+    assert {r[0] for r in sql("demo-destination", "SHOW TABLES", "crm_preprod")} == before
+    # 3. fault injection DURING the import: the server refuses the large INSERT lines of the
+    #    anonymized dump (the small pre-sync backup still fits) -> automatic restore
+    sql("demo-destination", "SET GLOBAL max_allowed_packet = 4096")
     try:
         result = anonymizer("sync", "--confirm", stack)
         assert result.returncode == 6, result.stdout
     finally:
-        sql("demo-destination", "GRANT CREATE VIEW ON crm_preprod.* TO 'anon_writer'@'%'")
+        sql("demo-destination", "SET GLOBAL max_allowed_packet = 67108864")
     after = {r[0] for r in sql("demo-destination", "SHOW TABLES", "crm_preprod")}
     assert after == before
     journal = json.loads((ROOT / "workspace" / "publication.journal.json").read_text())

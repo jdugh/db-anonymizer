@@ -60,11 +60,13 @@ def test_save_handles_non_json_values(tmp_path: Path) -> None:
 
 
 def test_list_reports_skips_invalid(tmp_path: Path) -> None:
-    RunReport(run_id="a", command="dry-run", project="demo").save(tmp_path)
-    RunReport(run_id="b", command="sync", project="demo").save(tmp_path)
-    (tmp_path / "broken.json").write_text("{", encoding="utf-8")
+    a, b = "20261203T100000Z-aaaaaa", "20261203T110000Z-bbbbbb"
+    RunReport(run_id=a, command="dry-run", project="demo").save(tmp_path)
+    RunReport(run_id=b, command="sync", project="demo").save(tmp_path)
+    (tmp_path / "20261203T120000Z-broken.json").write_text("{", encoding="utf-8")
+    (tmp_path / "schema-demo.json").write_text("{}", encoding="utf-8")  # not a run report
     runs = list_reports(tmp_path)
-    assert [r["run_id"] for r in runs] == ["b", "a"]
+    assert [r["run_id"] for r in runs] == [b, a]
     assert set(runs[0]) == {"run_id", "command", "project", "started", "status", "exit_code",
                             "duration_s"}
 

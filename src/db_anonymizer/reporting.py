@@ -138,7 +138,7 @@ def print_report(report: dict[str, Any], console: Console | None = None) -> None
 
 def list_reports(reports_dir: Path) -> list[dict[str, Any]]:
     result = []
-    for path in sorted(reports_dir.glob("*.json"), reverse=True):
+    for path in sorted(reports_dir.glob("[0-9]*T*Z-*.json"), reverse=True):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):

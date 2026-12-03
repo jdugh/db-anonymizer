@@ -59,7 +59,7 @@ anonymization:
 
 objects:
   views: import
-  triggers: skip                     # source triggers are never copied (side effects)
+  triggers: skip                     # only value: source triggers are never copied
 
 validation:
   check_original_values: true
@@ -78,6 +78,7 @@ safety:
       server_uuid: ${DEST_DB_SERVER_UUID:-}   # read it with `check --destination`
   forbidden_server_uuids: []         # e.g. the production server: never a destination
   require_readonly_source: true
+  allow_insecure_remote: false       # true only if the provider offers no verifiable TLS
 
 backup:
   enabled: true
@@ -86,7 +87,7 @@ backup:
   # age_recipients_file: /app/config/age-recipients.txt
 
 export:
-  keep_count: 3
+  keep_count: 3                      # anonymized dumps kept in exports/<project>/
 
 sync:
   publish_mode: direct

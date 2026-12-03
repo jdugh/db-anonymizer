@@ -84,7 +84,7 @@ def check(config: ConfigOpt = DEFAULT_CONFIG,
     """Verify configuration, connections, privileges and safety settings (non-destructive)."""
 
     def run() -> None:
-        cfg, _ = _load(config)
+        cfg, _ = _load(config, with_strategy=False)
         results = commands.run_check(cfg, with_destination=destination)
         table = Table(title="check")
         for col in ("check", "status", "detail"):
@@ -136,7 +136,8 @@ def generate_strategy(config: ConfigOpt = DEFAULT_CONFIG,
         cfg, _ = _load(config, with_strategy=False)
         schema, _ext = commands.load_schema(cfg)
         draft, detections, decisions = analyze(schema)
-        path = output or cfg.resolve(Path(f"strategies/{cfg.project}.generated.yml"))
+        # default: the (writable) reports directory; config/ and strategies/ are read-only
+        path = output or (cfg.paths.reports_dir / f"strategy-{cfg.project}.generated.yml")
         if path.exists() and not force:
             raise ConfigError(f"{path} exists (use --force to overwrite)")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -312,7 +313,7 @@ def update_ban(config: ConfigOpt = DEFAULT_CONFIG,
                departments: Annotated[str, typer.Option(
                    help="Comma-separated department codes, e.g. 69,01,38")] = "") -> None:
     """Download (or refresh) BAN CSV files for the given departments (public data only)."""
-    from db_anonymizer.geographic import download_departments
+    from db_anonymizer.geographic import BanDownloadError, download_departments
 
     def run() -> None:
         cfg, _ = _load(config, with_strategy=False)
@@ -320,7 +321,10 @@ def update_ban(config: ConfigOpt = DEFAULT_CONFIG,
         if not deps:
             raise ConfigError("--departments is required (e.g. --departments 69,01)")
         raw, _ = commands.ban_paths(cfg)
-        manifest = download_departments(deps, raw)
+        try:
+            manifest = download_departments(deps, raw)
+        except (BanDownloadError, ValueError) as exc:
+            raise ConfigError(f"BAN download failed: {exc}") from exc
         console.print_json(json.dumps(manifest.to_dict(), default=str))
 
     _guard(run)
@@ -332,12 +336,15 @@ def build_ban_index(config: ConfigOpt = DEFAULT_CONFIG,
                         help="Directory of adresses-XX.csv.gz files (default: <ban_dir>/raw)")
                     ] = None) -> None:
     """Build the local spatial index (SQLite R*Tree) from downloaded BAN files."""
-    from db_anonymizer.geographic import build_index
+    from db_anonymizer.geographic import BanIndexError, build_index
 
     def run() -> None:
         cfg, _ = _load(config, with_strategy=False)
         raw, index = commands.ban_paths(cfg)
-        stats = build_index(source_dir or raw, index)
+        try:
+            stats = build_index(source_dir or raw, index)
+        except (BanIndexError, ValueError) as exc:
+            raise ConfigError(f"BAN index build failed: {exc}") from exc
         console.print(f"BAN index built: {index} ({stats})")
 
     _guard(run)

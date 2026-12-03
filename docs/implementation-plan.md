@@ -58,8 +58,8 @@ Risques principaux identifiés :
 
 - **Unitaires** (sans base) : configuration, stratégies, moteur déterministe, JSON, Donut (BAN de
   test), filtres de flux SQL, sécurité, verrou, masquage des logs.
-- **Intégration** (MySQL éphémère dans Docker) : inspection, flux d'export, Pynonymizer, validation,
-  sauvegarde/restauration, publication avec échec simulé.
+- **Intégration** : couverte en pratique par la suite E2E (MySQL réels dans Docker) ; aucun test
+  d'intégration isolé n'existe en V1 (le marqueur `integration` est réservé).
 - **E2E** (stack de démo) : `check` → `inspect` → `dry-run` → `export` → `sync` → `validate`, source
   inchangée (`CHECKSUM TABLE`), destination inchangée après `dry-run`, blocage sur colonne ajoutée.
 

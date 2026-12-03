@@ -39,6 +39,7 @@ from db_anonymizer.security import (
     check_publish_privileges,
     check_sentinel,
 )
+from db_anonymizer.sql_filter import sanitize_tool_error
 from db_anonymizer.validation import count_rows, foreign_key_orphans
 
 log = logging.getLogger(__name__)
@@ -100,10 +101,37 @@ class Publisher:
         check_destination_allowed(self.cfg, identity, require_uuid=True)
         check_sentinel(self.cfg, db)
 
-    def _check_grants(self, db: Database) -> None:
-        missing = check_publish_privileges(db.grants(), self.dest.database)
+    def _check_grants(self, db: Database, objects: dict[str, int], dump_has_views: bool
+                      ) -> None:
+        """Every privilege needed to back up, drop AND recreate what exists (rollback) and what
+        the anonymized dump contains, checked before any destructive step."""
+        views = int(db.scalar("SELECT COUNT(*) FROM information_schema.VIEWS "
+                              "WHERE TABLE_SCHEMA=%s", (self.dest.database,)))
+        needed = {"views": views > 0 or dump_has_views, **{k: v > 0 for k, v in objects.items()}}
+        missing = check_publish_privileges(db.grants(), self.dest.database, needed)
         if missing:
             raise SafetyError(f"destination account lacks privileges: {', '.join(missing)}")
+
+    def _check_definers(self, db: Database) -> None:
+        """Restoring an object owned by another account would change its security context
+        (SET_ANY_DEFINER is not available on managed MySQL): refuse unless explicitly allowed."""
+        if self.cfg.sync.allow_definer_remap:
+            return
+        user = str(db.scalar("SELECT CURRENT_USER()"))
+        name, _, host = user.partition("@")
+        current = f"{name}@{host}"
+        foreign: set[str] = set()
+        for sql in ("SELECT DEFINER FROM information_schema.VIEWS WHERE TABLE_SCHEMA=%s",
+                    "SELECT DEFINER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=%s",
+                    "SELECT DEFINER FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=%s",
+                    "SELECT DEFINER FROM information_schema.EVENTS WHERE EVENT_SCHEMA=%s"):
+            foreign |= {str(r[0]) for r in db.fetchall(sql, (self.dest.database,))
+                        if str(r[0]) != current}
+        if foreign:
+            raise SafetyError(
+                f"{len(foreign)} destination object owner(s) differ from the publishing account: "
+                "a rollback could not restore them identically. Recreate them with this account "
+                "or set sync.allow_definer_remap: true (documented risk).")
 
     def _probe(self, db: Database) -> None:
         """Create/drop a uniquely named table. Runs AFTER the backup, under the lock."""
@@ -118,7 +146,8 @@ class Publisher:
         self.result.steps.append("capability_probe")
 
     # -- main ----------------------------------------------------------------------------
-    def publish(self, dump_path: Path, expected_counts: dict[str, int], timeout_s: int) -> None:
+    def publish(self, dump_path: Path, expected_counts: dict[str, int], timeout_s: int,
+                *, dump_has_views: bool = True) -> None:
         dest_db = Database(self.dest, "destination").connect()
         client = make_client(self.dest, "destination", self.private_dir)
         lock_name = f"db_anonymizer:{self.dest.database}"
@@ -126,9 +155,15 @@ class Publisher:
         keep = {SENTINEL_TABLE, *self.cfg.sync.preserve_destination_tables}
         try:
             self._verify_identity(dest_db)
-            self._check_grants(dest_db)
+            # The destination lock is held from BEFORE the snapshot until the end, so that two
+            # installations can never restore a stale backup over each other's publication.
+            locked = dest_db.scalar("SELECT GET_LOCK(%s, %s)", (lock_name, _LOCK_TIMEOUT_S)) == 1
+            if not locked:
+                raise SafetyError("destination is locked by another anonymizer run")
+            objects = destination_objects(dest_db, self.dest.database)
+            self._check_grants(dest_db, objects, dump_has_views)
+            self._check_definers(dest_db)
             if self.cfg.backup.enabled:
-                objects = destination_objects(dest_db, self.dest.database)
                 self.result.backup, self.rollback_path = create_backup(
                     self.cfg, client, self.permit.run_id, timeout_s,
                     estimate_size(dest_db, self.dest.database), objects, self.private_dir)
@@ -137,9 +172,6 @@ class Publisher:
                                destination=self.dest.label,
                                backup_id=self.result.backup.backup_id if self.result.backup
                                else None)
-            locked = dest_db.scalar("SELECT GET_LOCK(%s, %s)", (lock_name, _LOCK_TIMEOUT_S)) == 1
-            if not locked:
-                raise SafetyError("destination is locked by another anonymizer run")
             self._verify_identity(dest_db)  # re-check right before destruction
             self._probe(dest_db)
             self.journal.write(state="destination_modified")
@@ -194,11 +226,14 @@ class Publisher:
             raise PublishRestoreFailed(
                 f"publication failed AND restore failed ({exc}); backup "
                 f"{self.result.backup.backup_id} must be restored manually") from cause
-        except Exception as exc:  # noqa: BLE001
-            self.journal.write(state="restore_failed", reason=type(exc).__name__)
+        except Exception as exc:
+            diagnostic = f"{type(exc).__name__}: {sanitize_tool_error(str(exc))}"
+            self.journal.write(state="restore_failed", reason=diagnostic,
+                               publication_error=type(cause).__name__)
             self.result.state = "restore_failed"
-            raise PublishRestoreFailed("publication failed AND restore failed unexpectedly"
-                                       ) from cause
+            raise PublishRestoreFailed(
+                f"publication failed ({type(cause).__name__}) AND restore failed ({diagnostic}); "
+                f"backup {self.result.backup.backup_id} must be restored manually") from exc
         self.journal.write(state="restored")
         self.result.state = "restored"
         raise PublishRolledBack(f"publication failed ({type(cause).__name__}: {cause}); "

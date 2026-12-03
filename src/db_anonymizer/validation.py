@@ -83,22 +83,26 @@ class OriginalSnapshot:
         material = repr(pk).encode() + b"\x00" + repr(value).encode()
         return hmac.new(self.key, material, hashlib.sha256).digest()[:16]
 
-    def _rows(self, db: Database, schema: Schema, table: str, column: str
-              ) -> list[tuple[Any, ...]]:
+    def _rows(self, db: Database, schema: Schema, table: str, column: str,
+              where: str | None = None) -> list[tuple[Any, ...]]:
         pk = schema.base_tables[table].primary_key
         cols = ", ".join(quote_ident(c) for c in [*pk, column])
+        scope = f" AND ({where})" if where else ""
         rows: list[tuple[Any, ...]] = []
         for batch in db.iterate(f"SELECT {cols} FROM {quote_ident(table)} "
-                                f"WHERE {quote_ident(column)} IS NOT NULL"):
+                                f"WHERE {quote_ident(column)} IS NOT NULL{scope}"):
             rows.extend(batch)
         return rows
 
     def capture(self, db: Database, schema: Schema, table: str, column: str,
-                family: str) -> None:
+                family: str, where: str | None = None) -> None:
+        """Snapshot (keyed digests only) of the rows a strategy must change. For conditional
+        rules, only the rows selected by the predicate BEFORE transformation are captured;
+        the comparison looks them up by primary key, whatever their state afterwards."""
         if not schema.base_tables[table].primary_key:
             return
         pk_len = len(schema.base_tables[table].primary_key)
-        rows = self._rows(db, schema, table, column)
+        rows = self._rows(db, schema, table, column, where)
         if family == "faker" and len({r[-1] for r in rows}) <= CATEGORICAL_MAX:
             family = "categorical"
         self.digests[(table, column)] = (family, {
@@ -134,8 +138,8 @@ def capture_originals(db: Database, schema: Schema, strategy: StrategyFile,
                 kind = strategy.groups[col_rule.group].kind
                 snapshot.capture(db, schema, tname, cname,
                                  "faker" if kind == "faker" else "deterministic")
-            elif isinstance(col_rule, FakerStrategy) and col_rule.where is None:
-                snapshot.capture(db, schema, tname, cname, "faker")
+            elif isinstance(col_rule, FakerStrategy):
+                snapshot.capture(db, schema, tname, cname, "faker", col_rule.where)
             elif isinstance(col_rule, CustomStrategy):
                 snapshot.capture(db, schema, tname, cname, "custom")
         for column, set_name in strategy.address_columns().get(tname, {}).items():

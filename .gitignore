@@ -56,3 +56,9 @@ age-identity*.txt
 
 # Agent worktrees
 .claude/worktrees/
+
+# Project-specific files (schema and database names of real applications)
+config/config.yml
+config/local-dev.yml
+strategies/union-diag*.yml
+config/e2e-*.yml

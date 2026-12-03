@@ -82,7 +82,6 @@ class MySQLConnection(StrictModel):
 class DumpFileSource(StrictModel):
     type: Literal["dump"]
     path: Path
-    database_name: str = "source_dump"
 
 
 Source = Annotated[MySQLConnection | DumpFileSource, Field(discriminator="type")]
@@ -188,7 +187,7 @@ class AnonymizationConfig(StrictModel):
 
 class ObjectsPolicy(StrictModel):
     views: Literal["import", "skip"] = "import"
-    triggers: Literal["skip", "import"] = "skip"
+    triggers: Literal["skip"] = "skip"  # source triggers are never copied (side effects)
     routines: Literal["skip"] = "skip"
     events: Literal["skip"] = "skip"
 
@@ -207,7 +206,6 @@ class ValidationConfig(StrictModel):
     check_unique_constraints: bool = True
     check_not_null: bool = True
     check_original_values: bool = True
-    check_geographic_consistency: bool = True
     sensitive_scan: SensitiveScanConfig = SensitiveScanConfig()
     verify_source_unchanged: bool = False  # CHECKSUM TABLE before/after (demo/tests)
 
@@ -224,6 +222,9 @@ class SafetyConfig(StrictModel):
     deny_destination_patterns: list[str] = Field(
         default_factory=lambda: list(DEFAULT_DENY_PATTERNS))
     require_readonly_source: bool = True
+    # Remote MySQL without verified TLS is refused unless explicitly allowed (e.g. a provider
+    # that does not offer TLS). Independent from anonymization.strict_mode.
+    allow_insecure_remote: bool = False
     forbidden_server_uuids: list[str] = Field(default_factory=list)
 
     @field_validator("deny_destination_patterns")
@@ -255,15 +256,15 @@ class SyncConfig(StrictModel):
     publish_mode: Literal["direct"] = "direct"
     preserve_destination_tables: list[str] = Field(default_factory=list)
     auto_restore_on_failure: bool = True
+    # Allow publishing over destination objects owned by another account: a rollback
+    # recreates them owned by the publishing account (security context may change).
+    allow_definer_remap: bool = False
     schedule_enabled: bool = False
-    schedule: str = "0 3 * * 0"
     step_timeout_s: int = Field(default=7200, ge=60)
 
 
 class ExportConfig(StrictModel):
     keep_count: int = Field(default=3, ge=1, le=100)
-    encryption: Literal["none", "age"] = "none"
-    age_recipients_file: Path | None = None
 
 
 class LoggingConfig(StrictModel):
