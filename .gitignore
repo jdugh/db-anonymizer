@@ -1,0 +1,53 @@
+# Ruflo local secrets and runtime data
+.env
+.env.local
+.env.*.local
+.claude-flow/data/
+.claude-flow/logs/
+.claude-flow/sessions/
+
+# Codex local configuration
+.codex/
+# Claude Flow runtime data
+# Environment variables
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# Runtime data: NEVER commit dumps, backups, reports, BAN data or secrets
+workspace/*
+backups/*
+reports/*
+datasets/*
+secrets/*
+!workspace/.gitkeep
+!backups/.gitkeep
+!reports/.gitkeep
+!datasets/.gitkeep
+!secrets/.gitkeep
+!secrets/README.md
+*.sql
+*.sql.gz
+*.sql.age
+*.dump
+!demo/**/*.sql
+!tests/fixtures/**/*.sql
+*.pem
+*.key
+age-identity*.txt
+
+# Ruflo / agent runtime state (local memory databases, logs, metrics)
+.swarm/
+.claude-flow/*
+!.claude-flow/config.yaml
+.claude/settings.json.bak-*
